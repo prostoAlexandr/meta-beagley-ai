@@ -100,6 +100,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | Variable | What it is for | How we use it |
 |---|---|---|
 | `PN` / `PV` | Package name and version, taken from the file name `<PN>_<PV>.bb` | `ninvaders` / `0.1.1`; `${PV}` in the nInvaders `SRC_URI` |
+| `BPN` | `PN` without prefixes and suffixes like `-native` | `linux-bb.org`; part of the devtool build directory `${WORKDIR}/${BPN}-${PV}` (Lab 12) |
 | `SUMMARY` / `DESCRIPTION` | Short and long description | all our recipes and the kernel bbappend |
 | `HOMEPAGE` | Project URL | nInvaders |
 | `SECTION` | Software category | `console/games` |
@@ -113,12 +114,12 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 
 | Variable | What it is for | How we use it |
 |---|---|---|
-| `SRC_URI` | What to fetch: archives, git, local `file://` | nInvaders tarball; `file://extlinux.conf`; `file://enable-extra-options.cfg` and `file://disable-unused.cfg` via `:append` |
+| `SRC_URI` | What to fetch: archives, git, local `file://` | nInvaders tarball; `file://extlinux.conf`; `file://enable-extra-options.cfg` and `file://disable-unused.cfg` via `:append`; the `tps65219` kernel patch added by `devtool finish` (Lab 12) |
 | `SRC_URI[sha256sum]` | Checksum of a downloaded archive | nInvaders tarball |
 | `SOURCEFORGE_MIRROR` | Base URL of the SourceForge downloads | nInvaders `SRC_URI` |
 | `THISDIR` | Directory of the file being parsed | `${THISDIR}/files` in the bbappends |
 | `FILESEXTRAPATHS` | Extra directories to search for `file://` entries | `:prepend := "${THISDIR}/files:"` in the kernel and `base-files` bbappends |
-| `FILESPATH` | Final search list for `file://`, built from `FILESEXTRAPATHS` and `FILESOVERRIDES` | explains why our files win over the originals (Lab 5) |
+| `FILESPATH` | Final search list for `file://`, built from `FILESEXTRAPATHS` and `FILESOVERRIDES` | explains why our files win over the originals (Lab 5); `devtool modify` prepends `workspace/sources/<recipe>/oe-local-files`, so the fragment copies there are used instead of the layer ones (Lab 12) |
 | `FILESOVERRIDES` | Override names tried as subdirectories (`files/<override>/`) | `files/beagley-distro/motd` (distro), `files/beagley-custom/fstab` (machine) |
 
 ---
@@ -129,7 +130,8 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 |---|---|---|
 | `WORKDIR` | Work directory of a recipe in `tmp/work/` | where `file://` sources are unpacked; source of `extlinux.conf` in `do_deploy`; kernel fragments as `${WORKDIR}/*.cfg` in `KERNEL_CONFIG_FRAGMENTS` |
 | `S` | Unpacked source directory | `${WORKDIR}` for `extlinux-conf`; `ninvaders-0.1.1/` for nInvaders |
-| `B` | Build directory (objects) | kernel `.config` in `build/` (Lab 5) |
+| `B` | Build directory (objects) | kernel `.config` in `build/` (Lab 5); `${WORKDIR}/${BPN}-${PV}` while the kernel is in the devtool workspace (Lab 12) |
+| `EXTERNALSRC` | `externalsrc.bbclass`: build the recipe from a local source tree instead of fetching | set by `devtool modify` in `workspace/appends/linux-bb.org_%.bbappend` to `workspace/sources/linux-bb.org` (Lab 12) |
 | `D` | Install destination, packaged afterwards (`image/` in `WORKDIR`) | `${D}${bindir}` in nInvaders `do_install` |
 | `bindir` | `/usr/bin` | install path of `ninvaders` |
 | `DEPLOYDIR` | Output directory of `do_deploy`, copied to `DEPLOY_DIR_IMAGE` | `extlinux-conf` deploys `extlinux.conf` there |
@@ -167,7 +169,9 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | Name | What it is for | How we use it |
 |---|---|---|
 | `KERNEL_CONFIG_FRAGMENTS` | meta-ti list of `.cfg` fragments merged into `.config` by `merge_config.sh` (`setup-defconfig.inc`); `SRC_URI` alone only fetches them | `${WORKDIR}/enable-extra-options.cfg` and `${WORKDIR}/disable-unused.cfg` (Lab 11) |
-| `KERNEL_LOCALVERSION` | Suffix passed to the kernel build, added after `CONFIG_LOCALVERSION` | `-ti` from `setup-defconfig.inc`; gives `6.12.57-beagley-ti` |
+| `KERNEL_LOCALVERSION` | Suffix passed to the kernel build, added after `CONFIG_LOCALVERSION` | `-ti` from `setup-defconfig.inc`; gives `6.12.57-beagley-ti`; exported as `LOCALVERSION`, so a devtool build gets no `+` and the rootfs modules still load (Lab 12) |
+| `SOURCE_DATE_EPOCH` | Fixed timestamp for reproducible builds, from the source (git commit date) | becomes the kernel `KBUILD_BUILD_TIMESTAMP` shown in `/proc/version`; computed once per devtool workspace, so it is not a build time (Lab 12) |
+| `CONFIG_PREEMPT_RT` / `CONFIG_PREEMPT` | Fully preemptible real-time kernel / low-latency desktop preemption | `PREEMPT_RT=y` from `bb.org_defconfig`; with RT the atomic power-off I2C write failed, with `PREEMPT` it worked (Lab 12) |
 | `CONFIG_I2C_CHARDEV` | `/dev/i2c-*` for user space | in `enable-extra-options.cfg`; also enabled by `bb.org_defconfig` |
 | `CONFIG_DYNAMIC_DEBUG` | Runtime-switchable kernel debug messages | in `enable-extra-options.cfg`; also enabled by `bb.org_defconfig` |
 | `CONFIG_LOCALVERSION` | String appended to the kernel release (`uname -r`, `/lib/modules/<release>`) | `-beagley` in `enable-extra-options.cfg`: proves the fragment is applied (Lab 11) |

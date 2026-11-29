@@ -4,3 +4,4 @@ meta-openembedded/
 meta-ti/
 poky/
 .claude/
+.kas_shell_history

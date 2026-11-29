@@ -14,3 +14,6 @@ KERNEL_CONFIG_FRAGMENTS:append = " \
     ${WORKDIR}/enable-extra-options.cfg \
     ${WORKDIR}/disable-unused.cfg \
 "
+
+SRC_URI += "file://0001-mfd-tps65219-resume-the-I2C-controller-before-power-off.patch"
+

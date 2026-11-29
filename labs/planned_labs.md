@@ -244,6 +244,85 @@ The kernel is also tied to our two config fragments (a renamed or removed option
 
 ---
 
+## Zephyr on the R5F real-time core: own firmware, pins and RPMsg
+
+**Goal:** write our own firmware for an R5F core of the AM67A with Zephyr RTOS, build and package it with our layer, start it from Linux, let it drive pins of the 40-pin header with its own logic, and talk to it from Linux.
+
+**Background:** the J722S has, next to the four A53 cores, three Cortex-R5F cores and two C7x DSPs. What we found in our kernel tree (checked 2026-11-29):
+
+* **WKUP R5F** (`wkup_r5fss0_core0`, memory at `0xa0000000`): runs TI's Device Manager firmware (built in the `k3r5` multiconfig, Lab 6). It is part of the boot chain and is not free for us.
+* **MCU R5F** (`mcu_r5fss0_core0`, memory at `0xa1000000`) and **MAIN R5F** (`main_r5fss0_core0`, memory at `0xa2000000`): enabled with `status = "okay"` in `k3-j722s-ti-ipc-firmware.dtsi`, which the BeagleY-AI DTS includes at the end. Each has a DMA region (vrings, RPMsg buffers), a code/data region and a mailbox.
+* The kernel side is there: `CONFIG_REMOTEPROC=y`, `CONFIG_REMOTEPROC_CDEV=y`, `CONFIG_RPMSG_VIRTIO=y`, `RPMSG_CHAR`, `RPMSG_CTRL`, `RPMSG_TTY` as modules, and `kernel-module-ti-k3-r5-remoteproc` in the image. What is missing is a firmware that runs on the core.
+
+The "TI firmware and accelerators" lab installs TI's ready-made echo firmware. This lab writes our own. A Linux core under load has latency peaks (see "PREEMPT_RT in our kernel"), and the R5F core has no OS between our code and the hardware, so it is the place for tight timing loops: PWM, step pulses, fast reaction to a button, protocol bit-banging.
+
+**Plan:**
+- Theory: AMP (asymmetric multiprocessing) vs SMP, remoteproc (load the ELF, read its resource table, start the core), RPMsg / virtio / OpenAMP, mailboxes, the `ti_k3_r5_remoteproc` modes (Linux loads the core, or "IPC-only" when U-Boot started it earlier).
+- On the board, before any change: `ls /sys/class/remoteproc/`, `cat /sys/class/remoteproc/remoteproc*/{name,state,firmware}`, `dmesg | grep -i -E 'remoteproc|rproc|r5f'`. Find which `remoteprocN` is the MCU and which the MAIN R5F, and which firmware file names they wait for in `/lib/firmware`.
+- Zephyr outside Yocto first: install `west` and the Zephyr SDK on the host, check that Zephyr has the board (`boards/beagle/beagley_ai`, a target like `beagley_ai/j722s/main_r5f0_0`) and build `samples/hello_world`. Load it by hand: copy the ELF to `/lib/firmware`, `echo <name> > .../firmware`, `echo start > .../state`, and read the output (the R5F UART, or the trace buffer in `/sys/kernel/debug/remoteproc/remoteprocN/trace0`).
+- Pins: choose one or two header pins (an LED and a button) and find the pin, the pad (pinmux) and the GPIO controller (MAIN or MCU domain) in the schematic, the BeagleY-AI pinout docs and our DTS. Linux owns the pinmux and the GPIO banks it uses: make sure Linux does not claim those pins (DT patch or overlay, Lab 12), and set the pinmux on the Zephyr side or in Linux.
+- Own logic on the R5F: blink the LED with a fixed period, react to the button, then generate a PWM or a fast toggle. Measure the timing with a logic analyzer or an oscilloscope (if there is one) and compare with the same toggle done from a Linux user-space program.
+- IPC: enable OpenAMP / RPMsg in the Zephyr application (resource table, `rpmsg` endpoint), and from Linux send commands (`/dev/ttyRPMSG*` via `rpmsg_tty`, or `/dev/rpmsg*` via `rpmsg_char`): for example set the blink period, read the button counter.
+- Yocto integration: build the firmware in our layer. Compare the options: a recipe that only installs a prebuilt ELF into `/lib/firmware` (quick, not reproducible), a recipe that builds with `west` / CMake, `meta-zephyr` (check its `scarthgap` branch) with a multiconfig like `k3r5`. Install the firmware under the name the remoteproc driver waits for, so the core starts at boot.
+- Optional: start the core early from U-Boot (`rproc init`, `rproc load`, `rproc start`, the `rproc_fw_binaries` variable) and let Linux attach to it (IPC-only mode). Measure how early the LED starts blinking compared with Linux.
+- Fault handling: crash the firmware on purpose (stop answering, a fault) and see what Linux reports and how to restart the core (`echo stop`, `echo start`, `recovery`).
+
+**Done when:** our image contains a Zephyr firmware built by our layer, Linux starts it at boot through remoteproc, it drives a header pin with its own logic (with a measured timing), and a Linux program changes its behaviour and reads its state over RPMsg.
+
+---
+
+## PREEMPT_RT in our kernel: what it gives and how to see it
+
+**Goal:** understand what PREEMPT_RT is, what it is used for and what it cannot do, check whether it works in our kernel, and show its effect with measurements.
+
+**Background:** PREEMPT_RT has been in mainline Linux since 6.12 (before that it was a separate patch set, `linux-yocto-rt` in Yocto). It makes almost all of the kernel preemptible: interrupt handlers run as kernel threads, most spinlocks become sleeping `rt_mutex` locks with priority inheritance, softirqs run in threads. The goal is not speed but a **bounded worst-case latency** for high-priority tasks. What we found (checked 2026-11-29):
+
+* **It is already on in our kernel.** `bb.org_defconfig` of `linux-bb.org` sets `CONFIG_PREEMPT_RT=y` and `CONFIG_NO_HZ_FULL=y`, and our `build/.config` has `CONFIG_PREEMPT_RT=y`, `CONFIG_PREEMPTION=y`, `CONFIG_PREEMPT_RCU=y`, `CONFIG_HZ=250`. Our fragments do not touch them. It is **not checked on the board yet**.
+* `CONFIG_NO_HZ_FULL=y` alone does nothing: the tick is stopped only on CPUs listed in the `nohz_full=` kernel parameter, which our `extlinux.conf` does not set.
+* `CONFIG_PREEMPT_TRACER` is off. Which latency tracers (`osnoise`, `timerlat`) are enabled is not checked yet.
+
+**Plan:**
+- Theory: preemption models (`PREEMPT_NONE`, `PREEMPT_VOLUNTARY`, `PREEMPT`, `PREEMPT_RT`), latency vs throughput, scheduling policies (`SCHED_OTHER`, `SCHED_FIFO`, `SCHED_RR`, `SCHED_DEADLINE`), priority inversion and inheritance. Where it is used: industrial control and PLCs, robotics (ROS 2), motor control, CNC (LinuxCNC), audio. Limits: soft/firm real time with no formal guarantee, lower throughput, the worst case still depends on drivers (out-of-tree ones like the GPU driver), firmware calls (TF-A, OP-TEE, the TI Device Manager), CPU idle states and frequency scaling, caches and DRAM; for hard real time use the R5F core (see "Zephyr on the R5F real-time core").
+- How to see that RT is active on the board: `uname -v` (contains `PREEMPT_RT`), `cat /sys/kernel/realtime`, `zcat /proc/config.gz` if `IKCONFIG_PROC` is on, the interrupt threads in `ps -eLo pid,cls,rtprio,comm | grep irq/` (with their `SCHED_FIFO` priority 50), `ktimers/N` and `ksoftirqd/N` threads, `cat /proc/interrupts`.
+- Add the tools to the image: `rt-tests` (`cyclictest`, `hackbench`, `pi_stress`, `signaltest`) from `poky/meta/recipes-rt/`, `stress-ng`, `util-linux` `chrt` / `taskset`. Look at `core-image-rt` in poky for reference.
+- Measure: `cyclictest -m -p 90 -i 1000 -h 400 -D 10m` on an idle system, then under load (`stress-ng` on CPU and memory, `hackbench`, network traffic with `iperf3`, SD card I/O). Record min / avg / max latency and a histogram.
+- Compare with a non-RT kernel: build the same kernel with `CONFIG_PREEMPT=y` or `CONFIG_PREEMPT_NONE=y` (a config fragment, Lab 11), boot it from a second `extlinux.conf` label, and repeat the same measurements. Also compare throughput (`hackbench`, `iperf3`).
+- Tuning and its effect: `isolcpus=`, `nohz_full=`, `rcu_nocbs=` in `extlinux.conf` for one isolated A53 core, `irqaffinity=`, CPU idle (`/sys/devices/system/cpu/cpu*/cpuidle`) and cpufreq governor (`performance`), `mlockall()` in the test program. Measure each step.
+- Find the sources of latency peaks: `rtla timerlat` / `rtla osnoise` or the ftrace tracers (enable them with a fragment if they are missing).
+- Practical test: a small `SCHED_FIFO` program that toggles a GPIO of the 40-pin header with `libgpiod` at a fixed period; measure the jitter with a logic analyzer on the RT and non-RT kernels, and later against the R5F firmware.
+
+**Done when:** it is shown on the board that our kernel runs with PREEMPT_RT, there is a table of `cyclictest` worst-case latencies (idle / load, RT / non-RT, with and without tuning), and the lab write-up explains in which cases PREEMPT_RT is enough for us and when the R5F core is needed.
+
+---
+
+## Network setup: DHCP on Ethernet and networking over USB
+
+**Goal:** understand how the network is configured in our image, find out why Ethernet does not get a DHCP address when the cable is plugged in, and set up the USB-C port as a USB network device (gadget) so that the host gets a network connection to the board over USB.
+
+**Background (known issue):** when the cable is plugged into the Ethernet port, the board does not get an address over DHCP. What we found in the build (checked 2026-11-29), the cause is **not found yet** and needs the board:
+
+* **systemd-networkd manages the network.** It comes with poky's `systemd` `PACKAGECONFIG` (`networkd`, `resolved`) and is enabled in the rootfs together with `systemd-resolved` and `systemd-networkd-wait-online`. `/etc/resolv.conf` points to `/etc/resolv-conf.systemd`. There is no ifupdown (`/etc/network` does not exist); `busybox-udhcpc` is installed but nothing calls it.
+* **Our layer has no network configuration.** `/etc/systemd/network/` is empty. The only file that matches Ethernet is systemd's own `/usr/lib/systemd/network/80-wired.network`: `Type=ether`, `Name=!veth*`, `KernelCommandLine=!nfsroot`, `KernelCommandLine=!ip`, `DHCP=yes`. Our `extlinux.conf` has no `ip=` or `nfsroot=`, so on paper it should match and start DHCP. What breaks on the board is the first thing to find.
+* **Hardware:** the Ethernet is the CPSW3G switch of the SoC (`CONFIG_TI_K3_AM65_CPSW_NUSS=y`, `CONFIG_TI_K3_AM65_CPSW_SWITCHDEV=y`) with a DP83867 PHY (`CONFIG_DP83867_PHY=y`). The interface name may be `eth0` or `end0`, depending on the `99-default.link` naming policy.
+* **USB:** `usb0` (the USB-C port, DWC3, `CONFIG_USB_DWC3_DUAL_ROLE=y`, `CONFIG_USB_DWC3_AM62=y`) has `dr_mode = "otg"` and `usb-role-switch` in our DTS. `usb1` (Cadence USB 3, USB-A ports) is `dr_mode = "host"`. The kernel has the gadget framework built in: `CONFIG_USB_GADGET=y`, `CONFIG_USB_LIBCOMPOSITE=y`, configfs with the `ncm`, `ecm`, `eem` and `rndis` functions, and the legacy `g_ether` as a module (`CONFIG_USB_ETH=m`). Nothing in the image creates a gadget: there is only systemd's `usb-gadget.target`. Which role `usb0` takes when the USB-C cable goes to a PC is not checked yet.
+
+**Plan:**
+- Theory: the Linux network stack from the user's side (link, address, route, DNS), what systemd-networkd does with `.link`, `.network` and `.netdev` files and in which order it reads `/usr/lib/systemd/network`, `/run/systemd/network` and `/etc/systemd/network`, DHCP (DISCOVER, OFFER, REQUEST, ACK), link-local addresses. Compare with the other options in Yocto: ifupdown with `init-ifupdown`, ConnMan, NetworkManager.
+- Diagnose Ethernet on the board, with the cable plugged in after boot and before boot:
+  - link: `ip -d link`, `ethtool eth0` (or `end0`), `dmesg | grep -i -E 'cpsw|am65|dp83867|link'` (`Link is Up` / `Down`);
+  - networkd: `networkctl list`, `networkctl status -a`, `journalctl -u systemd-networkd -b`. Is the interface `configured`, `configuring`, `unmanaged` or `no-carrier`, and which `.network` file does it use?
+  - DHCP traffic: run `tcpdump` on the host or the router side (or `busybox udhcpc -i eth0 -f` on the board for comparison) and check the DHCP server of the network.
+- Find the cause and fix it the Yocto way: a recipe in our layer (for example `recipes-core/systemd-conf/` or a `systemd-conf_%.bbappend`) that installs our own `/etc/systemd/network/*.network` for Ethernet. Decide what `systemd-networkd-wait-online` should do when no cable is plugged in (boot delay, `--any`, `RequiredForOnline=no`).
+- Check the USB role: `cat /sys/class/usb_role/*/role`, `ls /sys/class/udc/`, `dmesg | grep -i -E 'dwc3|usb0|role'` with the USB-C cable to the PC. Find out how the role is chosen without a Type-C controller in the DTS (role switch from the ID / VBUS detection or a fixed `dr_mode`), and whether `dr_mode = "peripheral"` in an overlay or a DTS patch (Lab 12) is needed.
+- Quick USB test: `modprobe g_ether` on the board, check `usb0` on the board and the new interface on the PC (`dmesg`, `ip link`), set static addresses by hand and `ping`.
+- The proper USB gadget: create it through configfs (`/sys/kernel/config/usb_gadget/`: vendor/product ID, strings, an `ncm` or `ecm` function, plus `rndis` if Windows hosts are needed) with a script and a systemd service tied to `usb-gadget.target`, or with an existing tool (check what poky and meta-openembedded have, for example `gadget-tool` / `libusbgx`). Package it as a recipe in our layer with fixed host and device MAC addresses.
+- Addresses over USB: a `.network` file for `usb0` with a static address and the networkd DHCP server (`DHCPServer=yes`, `[DHCPServer]`), so the PC gets an address automatically, like `192.168.7.2` on BeagleBoard.org images. Optionally: link-local only, or sharing the board's Ethernet connection with the PC (`IPMasquerade=`).
+- Check: plug and unplug both cables in any order and after a reboot; `ssh root@<board>` over Ethernet and over USB.
+
+**Done when:** the cause of the missing DHCP address on Ethernet is found and explained; Ethernet gets an address when the cable is plugged in before or after boot; when the board is connected to a PC by USB-C the PC gets a network interface with an address from the board without manual steps, and `ssh` works over both links; all network configuration comes from recipes in our layer.
+
+---
+
 # Learning path
 
 The plan goes from the foundation (what boots) to the build system on top of it (how Yocto builds it).
@@ -259,6 +338,8 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 | — | Developer tools | Lab 7 (devtool), Lab 8 (SDK) | |
 | — | Kernel and security | Lab 5, Lab 11 | Updating the kernel version; TrustZone and OP-TEE; OpenSSH |
 | — | Image content and hardware enablement | | Boot-time services audit; TI firmware and accelerators |
+| — | Real time: Linux and the R5F cores | | PREEMPT_RT in our kernel; Zephyr on the R5F real-time core |
+| — | Networking | | Network setup: DHCP on Ethernet and networking over USB |
 
 ### How to investigate on your own
 
