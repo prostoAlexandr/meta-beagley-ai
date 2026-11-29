@@ -32,18 +32,45 @@ The list has two parts:
 
 ## Writing and packaging your own DT overlay
 
-**Goal:** write a Device Tree overlay from scratch, build it with Yocto and enable it through `extlinux.conf`.
+**Goal:** write Device Tree overlays for our own hardware, build and deploy them with our layer, and enable them through `extlinux.conf`.
 
 **Background:** Lab 10 enabled only ready-made overlays from the kernel. To understand `__symbols__`, `__fixups__` and phandles, you have to write one yourself.
 
+Overlay or base DTB? The base DTB describes hardware that every board running our firmware has. Optional or removable hardware (a display on the header) and policy (what an LED shows) go in overlays. A patch to the board DTS has to be ported with every kernel update (see "Updating the kernel version") and cannot be upstreamed. Patching the kernel sources with `devtool modify` / `devtool finish` is already covered by Lab 7 and Lab 12.
+
+**Overlays for this lab** (from the user, outside this repository):
+* `~/Documents/Beagley_ai/BeagleY-AI/overlays/beagley-leds-monitor.dts`: `&{/leds}`, `led-0` (red, `label = "PWR"`, off in the base DTB) → `mmc1` trigger (SD card), `led-1` (green, `label = "ACT"`, `heartbeat` in the base DTB) → `activity`. It uses a **path** reference (`target-path`), so it has no `__fixups__`. Both triggers are built in (`CONFIG_LEDS_TRIGGER_ACTIVITY=y`). The Debian image already enables it with `fdtoverlays`.
+* `~/Documents/Beagley_ai/BeagleY-AI/lcd1602_driver/lcd1602_overlay.dts`: an LCD1602 display with a PCF8574 I2C expander at `0x27` on `&mcu_i2c0` (`/dev/i2c-1`, `4900000.i2c`, pins 3/5 of the header), `compatible = "custom,lcd1602-marquee"`. It uses a **label** reference (`target = <&mcu_i2c0>`), so the `.dtbo` has `__fixups__` that U-Boot resolves through `__symbols__` of the base DTB. Its `#address-cells` / `#size-cells` repeat what the I2C controller already has; the `custom` vendor prefix is not in `vendor-prefixes.yaml`, so `dtbs_check` warns. The driver comes in "Out-of-tree kernel driver for the LCD1602".
+* Optional: the header I2C at 400 kHz (`&mcu_i2c0` has `clock-frequency = <100000>`, Debian runs it at 100 kHz too). BeagleBoard.org ships `k3-am67a-beagley-ai-i2c1-400000.dtso` for this; enable it only if all devices on the header support Fast-mode.
+
 **Plan:**
-- Choose simple hardware: an LED or a button on a GPIO of the 40-pin header, or an I2C device.
-- Write the `.dtso` overlay with a label reference (`&main_gpio1`, `&main_i2c1`, ...).
-- Write a recipe that compiles it with `dtc -@` (or `inherit devicetree`) and deploys the `.dtbo`. Add it to `IMAGE_BOOT_FILES`.
-- Enable it with `FDTOVERLAYS` and check the node in `/proc/device-tree` and the driver in `dmesg`.
+- Compile both overlays with `dtc -@` on the host, decompile them with `dtc -I dtb -O dts` and compare `target-path` with `target` + `__fixups__`. Find the labels in `__symbols__` of our base DTB.
+- Option A: a separate recipe with `inherit devicetree` (`poky/meta/classes-recipe/devicetree.bbclass`). Its `COMPATIBLE_MACHINE` defaults to `"^$"`, it sets `PROVIDES = "virtual/dtb"`, `DT_FILES` / `KERNEL_INCLUDE` give `#include <dt-bindings/...>` from the kernel sources, `DTC_OFLAGS` already have `-@`, and `do_deploy` puts the files into the `devicetree/` subdirectory of `DEPLOY_DIR_IMAGE`.
+- Option B: the overlay inside the kernel tree: a patch that adds `arch/arm64/boot/dts/ti/k3-am67a-beagley-ai-<name>.dtso` and a `dtb-$(CONFIG_ARCH_K3) += ...dtbo` line to `arch/arm64/boot/dts/ti/Makefile`, plus `KERNEL_DEVICETREE:append` in our machine. Fast test cycle from Lab 12: `devtool build linux-bb.org`; the DTBs are in `${WORKDIR}/${BPN}-${PV}/arch/arm64/boot/dts/ti/` (not in `build/`).
+- Compare A and B: what is rebuilt on a change, the tie to the base DTS of the kernel version, maintenance.
+- Deploy: `IMAGE_BOOT_FILES` with renaming (`devicetree/<name>.dtbo;dtb/ti/<name>.dtbo`) and `do_image_wic[depends]`, as for `extlinux-conf`. Check what happens without that dependency.
+- Enable the overlays with `FDTOVERLAYS` in `extlinux.conf` (keep `safe` without overlays) and check `/proc/device-tree`, `cat /sys/class/leds/*/trigger`, `ls /sys/bus/i2c/devices/` (`1-0027` exists, no driver bound yet).
 - Break it on purpose (a wrong label) and see `FDT_ERR_NOTFOUND`, then boot `safe`.
 
-**Done when:** the LED (or device) works after a reboot with our own overlay, and the overlay is built and deployed by our layer.
+**Done when:** after flashing the image the LEDs show SD card and CPU activity, the LCD device `1-0027` exists on the header I2C bus, both overlays are built and deployed by our layer, and the lab explains the difference between path and label references.
+
+---
+
+## Out-of-tree kernel driver for the LCD1602
+
+**Goal:** build the user's own I2C driver for the LCD1602 display as an out-of-tree kernel module with our layer, install it into the image and let it load automatically when the overlay describes the device.
+
+**Background:** the driver is written by the user outside this repository: `~/Documents/Beagley_ai/BeagleY-AI/lcd1602_driver/`, versions `lcd1602_v1_skeleton.c` … `lcd1602_v6_sysfs.c` (I2C probe, HD44780 init in 4-bit mode over PCF8574, `/dev/lcd1602` miscdevice, mutex, delayed work marquee, sysfs attributes `backlight` and `scroll_delay_ms`), `MODULE_DEVICE_TABLE(of, ...)` with `custom,lcd1602-marquee`. It was built on the board under Debian with `KDIR ?= /lib/modules/$(uname -r)/build`. Our image has no compiler and no kernel headers, so the module has to be cross-built against the exact kernel of the image. Our kernel also has `CONFIG_GPIO_PCF857X=m` and `CONFIG_HD44780=m`: the same display can probably be described with standard bindings only (not checked on hardware).
+
+**Plan:**
+- Recipe with `inherit module`, based on `poky/meta-skeleton/recipes-kernel/hello-mod/`. `module.bbclass` passes `KERNEL_SRC=${STAGING_KERNEL_DIR}` and runs the `modules_install` target: adapt the `Makefile` (`KDIR` → `KERNEL_SRC`, add `modules_install`).
+- Sources: local files in the layer (`file://`) or the user's git repository with `SRCREV`. `LICENSE = "GPL-2.0-only"` and `LIC_FILES_CHKSUM` with a license file in the sources; how it relates to `MODULE_LICENSE("GPL")`.
+- Packaging: the class names the package `kernel-module-lcd1602-<kernel version>`; `RPROVIDES`, and how the module gets into the image (`IMAGE_INSTALL` or `MACHINE_EXTRA_RRECOMMENDS`). Check it in the image manifest and in `/lib/modules/$(uname -r)/updates/` (or `extra/`).
+- Autoload: with the overlay from "Writing and packaging your own DT overlay", udev loads the module by `modalias` (`of:N...Ccustom,lcd1602-marquee`), so `KERNEL_MODULE_AUTOLOAD` is not needed. Check: without the overlay the module is not loaded, with the overlay it loads by itself. Check `modinfo`, `cat /sys/bus/i2c/devices/1-0027/modalias`, `udevadm monitor`.
+- Fast cycle for the driver versions: `devtool modify`, `devtool build`, `devtool deploy-target` (Lab 7, now for a kernel module), `rmmod` / `modprobe`.
+- Optional: describe the display with the standard `nxp,pcf8574` GPIO expander and `hit,hd44780` bindings in a second overlay, without our driver, and compare: the DT describes hardware, not a driver.
+
+**Done when:** after flashing the image, with the LCD overlay enabled, the module loads by itself, `echo text > /dev/lcd1602` shows the text, the sysfs attributes work, and the module is built and packaged by our layer.
 
 ---
 
@@ -140,7 +167,7 @@ The kernel is also tied to our two config fragments (a renamed or removed option
   - **A.** Stay on scarthgap, backport `linux-ti-staging_6.18.bb` (and what it needs: U-Boot, GPU driver versions) from meta-ti `wrynose` into our layer, switch `PREFERRED_PROVIDER_virtual/kernel` / `TI_PREFERRED_BSP`.
   - **B.** Mainline (`linux-ti-mainline_git.bb` with a newer `SRCREV`): too little of the board is in the upstream DTS, mostly for comparison.
   - **C.** First move the project to `wrynose` while staying on `linux-bb.org` 6.12 (kas refspecs, `LAYERSERIES_COMPAT`, `WORKDIR` → `UNPACKDIR`), then switch the machine to `beagley-ai-ti` for 6.18. Probably two labs.
-  - **D.** TI 6.18 kernel with the BeagleY-AI DTS and overlays from BeagleBoard.org ported into it (patch or own DTS in the layer, see "Patching the Device Tree in the kernel").
+  - **D.** TI 6.18 kernel with the BeagleY-AI DTS and overlays from BeagleBoard.org ported into it (a patch, or our own `k3-am67a-beagley-custom.dts` that includes the board DTS, added to `KERNEL_DEVICETREE` and to `extlinux.conf`).
 - Pick one and build it. Keep a way back: a second `extlinux.conf` label that boots the old 6.12 `Image` and DTB, next to `safe`.
 - Check the Device Tree in three stages:
   - **Build:** `dtc` errors for renamed labels or header macros in the ported DTS.
@@ -182,23 +209,6 @@ The kernel is also tied to our two config fragments (a renamed or removed option
 - Read about what runs in the secure world on K3 and what HS-FS (the security level of this SoC) means for it.
 
 **Done when:** `xtest` passes on the board and a trusted application of our own returns a result to a Linux program.
-
----
-
-## Patching the Device Tree in the kernel
-
-**Goal:** ship our own Device Tree changes as the default hardware description of our firmware, instead of an overlay that is enabled by hand.
-
-**Background:** overlays (Lab 10) are good for optional hardware that you turn on at boot. Changes that every board running our firmware must have belong in the base DTB.
-
-**Plan:**
-- Choose a change (for example enable an interface by default, or change a pin configuration).
-- Option A: patch `k3-am67a-beagley-ai.dts` in the `linux-bb.org` sources with `devtool modify` and `devtool finish`, so the patch ends up in our bbappend (`git format-patch` format with an `Upstream-Status:` header).
-- Option B: add our own `k3-am67a-beagley-custom.dts` that includes the BeagleY-AI DTS, and add it to `KERNEL_DEVICETREE` and to `extlinux.conf`.
-- Compare both options with an overlay: maintenance, kernel updates, upstreaming.
-- Check the result in `/proc/device-tree` on the board.
-
-**Done when:** the change is active right after flashing the image, with no `FDTOVERLAYS` line in `extlinux.conf`.
 
 ---
 
@@ -260,7 +270,7 @@ The "TI firmware and accelerators" lab installs TI's ready-made echo firmware. T
 - Theory: AMP (asymmetric multiprocessing) vs SMP, remoteproc (load the ELF, read its resource table, start the core), RPMsg / virtio / OpenAMP, mailboxes, the `ti_k3_r5_remoteproc` modes (Linux loads the core, or "IPC-only" when U-Boot started it earlier).
 - On the board, before any change: `ls /sys/class/remoteproc/`, `cat /sys/class/remoteproc/remoteproc*/{name,state,firmware}`, `dmesg | grep -i -E 'remoteproc|rproc|r5f'`. Find which `remoteprocN` is the MCU and which the MAIN R5F, and which firmware file names they wait for in `/lib/firmware`.
 - Zephyr outside Yocto first: install `west` and the Zephyr SDK on the host, check that Zephyr has the board (`boards/beagle/beagley_ai`, a target like `beagley_ai/j722s/main_r5f0_0`) and build `samples/hello_world`. Load it by hand: copy the ELF to `/lib/firmware`, `echo <name> > .../firmware`, `echo start > .../state`, and read the output (the R5F UART, or the trace buffer in `/sys/kernel/debug/remoteproc/remoteprocN/trace0`).
-- Pins: choose one or two header pins (an LED and a button) and find the pin, the pad (pinmux) and the GPIO controller (MAIN or MCU domain) in the schematic, the BeagleY-AI pinout docs and our DTS. Linux owns the pinmux and the GPIO banks it uses: make sure Linux does not claim those pins (DT patch or overlay, Lab 12), and set the pinmux on the Zephyr side or in Linux.
+- Pins: choose one or two header pins (an LED and a button) and find the pin, the pad (pinmux) and the GPIO controller (MAIN or MCU domain) in the schematic, the BeagleY-AI pinout docs and our DTS. Linux owns the pinmux and the GPIO banks it uses: make sure Linux does not claim those pins. This is a base DTB change for every board running the firmware: compare a patch of the board DTS with our own `k3-am67a-beagley-custom.dts` that includes it (added to `KERNEL_DEVICETREE` and to `extlinux.conf`), and with an overlay (see "Writing and packaging your own DT overlay"), and set the pinmux on the Zephyr side or in Linux.
 - Own logic on the R5F: blink the LED with a fixed period, react to the button, then generate a PWM or a fast toggle. Measure the timing with a logic analyzer or an oscilloscope (if there is one) and compare with the same toggle done from a Linux user-space program.
 - IPC: enable OpenAMP / RPMsg in the Zephyr application (resource table, `rpmsg` endpoint), and from Linux send commands (`/dev/ttyRPMSG*` via `rpmsg_tty`, or `/dev/rpmsg*` via `rpmsg_char`): for example set the blink period, read the button counter.
 - Yocto integration: build the firmware in our layer. Compare the options: a recipe that only installs a prebuilt ELF into `/lib/firmware` (quick, not reproducible), a recipe that builds with `west` / CMake, `meta-zephyr` (check its `scarthgap` branch) with a multiconfig like `k3r5`. Install the firmware under the name the remoteproc driver waits for, so the core starts at boot.
@@ -313,7 +323,7 @@ The "TI firmware and accelerators" lab installs TI's ready-made echo firmware. T
   - networkd: `networkctl list`, `networkctl status -a`, `journalctl -u systemd-networkd -b`. Is the interface `configured`, `configuring`, `unmanaged` or `no-carrier`, and which `.network` file does it use?
   - DHCP traffic: run `tcpdump` on the host or the router side (or `busybox udhcpc -i eth0 -f` on the board for comparison) and check the DHCP server of the network.
 - Find the cause and fix it the Yocto way: a recipe in our layer (for example `recipes-core/systemd-conf/` or a `systemd-conf_%.bbappend`) that installs our own `/etc/systemd/network/*.network` for Ethernet. Decide what `systemd-networkd-wait-online` should do when no cable is plugged in (boot delay, `--any`, `RequiredForOnline=no`).
-- Check the USB role: `cat /sys/class/usb_role/*/role`, `ls /sys/class/udc/`, `dmesg | grep -i -E 'dwc3|usb0|role'` with the USB-C cable to the PC. Find out how the role is chosen without a Type-C controller in the DTS (role switch from the ID / VBUS detection or a fixed `dr_mode`), and whether `dr_mode = "peripheral"` in an overlay or a DTS patch (Lab 12) is needed.
+- Check the USB role: `cat /sys/class/usb_role/*/role`, `ls /sys/class/udc/`, `dmesg | grep -i -E 'dwc3|usb0|role'` with the USB-C cable to the PC. Find out how the role is chosen without a Type-C controller in the DTS (role switch from the ID / VBUS detection or a fixed `dr_mode`), and whether `dr_mode = "peripheral"` is needed: in an overlay (see "Writing and packaging your own DT overlay") or, if every board needs it, in our own `k3-am67a-beagley-custom.dts` that includes the board DTS.
 - Quick USB test: `modprobe g_ether` on the board, check `usb0` on the board and the new interface on the PC (`dmesg`, `ip link`), set static addresses by hand and `ping`.
 - The proper USB gadget: create it through configfs (`/sys/kernel/config/usb_gadget/`: vendor/product ID, strings, an `ncm` or `ecm` function, plus `rndis` if Windows hosts are needed) with a script and a systemd service tied to `usb-gadget.target`, or with an existing tool (check what poky and meta-openembedded have, for example `gadget-tool` / `libusbgx`). Package it as a recipe in our layer with fixed host and device MAC addresses.
 - Addresses over USB: a `.network` file for `usb0` with a static address and the networkd DHCP server (`DHCPServer=yes`, `[DHCPServer]`), so the PC gets an address automatically, like `192.168.7.2` on BeagleBoard.org images. Optionally: link-local only, or sharing the board's Ethernet connection with the PC (`IPMasquerade=`).
@@ -330,13 +340,13 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 | Stage | Topic | Done | Planned |
 |---|---|---|---|
 | 1 | Boot chain without Yocto: ROM, U-Boot, kernel, rootfs | Lab 1, Lab 10 | Manual boot and TFTP |
-| 2 | Device Tree and overlays | Lab 10 | Writing your own DT overlay; Patching the Device Tree |
+| 2 | Device Tree and overlays | Lab 10 | Writing and packaging your own DT overlay |
 | 3 | Yocto core concepts: task pipeline, packages vs deploy, sstate | Labs 2–4, Lab 10 | Build analysis |
 | 4 | Variables, overrides, layers | Labs 2, 4–6, 9 | Variables, overrides and layer priorities |
 | 5 | Vendor BSP (meta-ti) | Lab 6 (`k3r5`) | Reading the vendor BSP |
 | 6 | System updates | | System updates; then A/B updates |
 | — | Developer tools | Lab 7 (devtool), Lab 8 (SDK) | |
-| — | Kernel and security | Lab 5, Lab 11 | Updating the kernel version; TrustZone and OP-TEE; OpenSSH |
+| — | Kernel and security | Lab 5, Lab 11, Lab 12 | Out-of-tree kernel driver for the LCD1602; Updating the kernel version; TrustZone and OP-TEE; OpenSSH |
 | — | Image content and hardware enablement | | Boot-time services audit; TI firmware and accelerators |
 | — | Real time: Linux and the R5F cores | | PREEMPT_RT in our kernel; Zephyr on the R5F real-time core |
 | — | Networking | | Network setup: DHCP on Ethernet and networking over USB |
