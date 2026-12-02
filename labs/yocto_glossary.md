@@ -14,14 +14,14 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `?=` | Assign only if nothing is set yet | `PREFERRED_PROVIDER_virtual/kernel ?=` (machine); meta-ti `k3.inc` uses it for `WKS_FILE` and `IMAGE_BOOT_FILES` |
 | `??=` | Weak default; any other assignment wins | seen in Poky: `EFI_PROVIDER ??= "grub-efi"` in `packagegroup-core-boot.bb` |
 | `:=` | Expand the value immediately, at parse time | `FILESEXTRAPATHS:prepend := "${THISDIR}/files:"`, so that `THISDIR` is the directory of the `.bbappend` |
-| `+=` / `.=` | Append with / without a space, at parse time | `IMAGE_FSTYPES +=`, `BBFILES +=`, `BBPATH .=` |
+| `+=` / `.=` | Append with / without a space, at parse time | `IMAGE_FSTYPES +=`, `BBFILES +=`, `BBPATH .=`, `FILES:${PN} +=` (Lab 13) |
 | `:append` / `:prepend` | Append / prepend at the end of parsing, after all `=`, `?=`, `+=`; needs a leading space for lists | `MACHINE_FEATURES:append`, `IMAGE_BOOT_FILES:append`, `SRC_URI:append`, `CFLAGS:append` |
 | `:remove` | Remove words from a list, applied last | `MACHINE_FEATURES:remove = "efi"` |
-| `VAR:<override>` | Value used only when the override is active (machine, distro, arch, `pn-<recipe>`) | `PREFERRED_PROVIDER_virtual/kernel:beagley-ai` (Lab 2); `files/beagley-custom/` lookup (see `FILESOVERRIDES`) |
+| `VAR:<override>` | Value used only when the override is active (machine, distro, arch, `pn-<recipe>`); for per-package variables the override is the package name | `PREFERRED_PROVIDER_virtual/kernel:beagley-ai` (Lab 2); `files/beagley-custom/` lookup (see `FILESOVERRIDES`); `FILES:${PN}`, `SYSTEMD_SERVICE:${PN}` (Lab 13) |
 | `VAR[flag]` | A flag of a variable or task | `SRC_URI[sha256sum]`, `do_image_wic[depends]` |
 | `${VAR}` | Expand another variable | everywhere |
 | `require` / `include` | Include another `.conf`/`.inc`/`.bb`; `require` fails if the file is missing | `require conf/machine/beagley-ai.conf`, `require conf/distro/poky.conf`, `require recipes-core/images/core-image-minimal.bb` |
-| `inherit` | Use a class (`.bbclass`) | `inherit deploy` in `extlinux-conf` |
+| `inherit` | Use a class (`.bbclass`) | `inherit deploy` in `extlinux-conf`, `inherit systemd` in `usb-gadget-network` (Lab 13) |
 
 ---
 
@@ -89,7 +89,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 
 | Variable | What it is for | How we use it |
 |---|---|---|
-| `IMAGE_INSTALL` | Packages installed into the rootfs | `:append` with `dropbear`, `openssh-sftp-server`, `kernel-modules`, `ninvaders` |
+| `IMAGE_INSTALL` | Packages installed into the rootfs | `:append` with `dropbear`, `openssh-sftp-server`, `kernel-modules`, `ninvaders`, `usb-gadget-network` (Lab 13) |
 | `IMAGE_FEATURES` | Named feature sets of the image | `debug-tweaks`: root login without a password |
 | `IMAGE_OVERHEAD_FACTOR` | Multiplier for the rootfs size when the ext4 image/partition is created | Poky default; a smaller rootfs gives a smaller partition (Lab 11) |
 
@@ -104,9 +104,9 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `SUMMARY` / `DESCRIPTION` | Short and long description | all our recipes and the kernel bbappend |
 | `HOMEPAGE` | Project URL | nInvaders |
 | `SECTION` | Software category | `console/games` |
-| `LICENSE` | SPDX license identifier | `GPL-2.0-only` (nInvaders), `MIT` (image, `extlinux-conf`) |
+| `LICENSE` | SPDX license identifier | `GPL-2.0-only` (nInvaders), `MIT` (image, `extlinux-conf`, `usb-gadget-network`) |
 | `LIC_FILES_CHKSUM` | File with the license text and its MD5; detects license changes | `nInvaders.c;md5=...`; `${COMMON_LICENSE_DIR}/MIT` for our own files |
-| `COMMON_LICENSE_DIR` | Directory with the standard license texts in Poky | MIT license checksum in `extlinux-conf` |
+| `COMMON_LICENSE_DIR` | Directory with the standard license texts in Poky | MIT license checksum in `extlinux-conf` and `usb-gadget-network` |
 
 ---
 
@@ -114,7 +114,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 
 | Variable | What it is for | How we use it |
 |---|---|---|
-| `SRC_URI` | What to fetch: archives, git, local `file://` | nInvaders tarball; `file://extlinux.conf`; `file://enable-extra-options.cfg` and `file://disable-unused.cfg` via `:append`; the `tps65219` kernel patch added by `devtool finish` (Lab 12) |
+| `SRC_URI` | What to fetch: archives, git, local `file://` | nInvaders tarball; `file://extlinux.conf`; `file://enable-extra-options.cfg` and `file://disable-unused.cfg` via `:append`; the `tps65219` kernel patch added by `devtool finish` (Lab 12); the script, unit and `.network` files of `usb-gadget-network` (Lab 13) |
 | `SRC_URI[sha256sum]` | Checksum of a downloaded archive | nInvaders tarball |
 | `SOURCEFORGE_MIRROR` | Base URL of the SourceForge downloads | nInvaders `SRC_URI` |
 | `THISDIR` | Directory of the file being parsed | `${THISDIR}/files` in the bbappends |
@@ -129,11 +129,13 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | Variable | What it is for | How we use it |
 |---|---|---|
 | `WORKDIR` | Work directory of a recipe in `tmp/work/` | where `file://` sources are unpacked; source of `extlinux.conf` in `do_deploy`; kernel fragments as `${WORKDIR}/*.cfg` in `KERNEL_CONFIG_FRAGMENTS` |
-| `S` | Unpacked source directory | `${WORKDIR}` for `extlinux-conf`; `ninvaders-0.1.1/` for nInvaders |
+| `S` | Unpacked source directory | `${WORKDIR}` for `extlinux-conf` and `usb-gadget-network`; `ninvaders-0.1.1/` for nInvaders |
 | `B` | Build directory (objects) | kernel `.config` in `build/` (Lab 5); `${WORKDIR}/${BPN}-${PV}` while the kernel is in the devtool workspace (Lab 12) |
 | `EXTERNALSRC` | `externalsrc.bbclass`: build the recipe from a local source tree instead of fetching | set by `devtool modify` in `workspace/appends/linux-bb.org_%.bbappend` to `workspace/sources/linux-bb.org` (Lab 12) |
-| `D` | Install destination, packaged afterwards (`image/` in `WORKDIR`) | `${D}${bindir}` in nInvaders `do_install` |
-| `bindir` | `/usr/bin` | install path of `ninvaders` |
+| `D` | Install destination, packaged afterwards (`image/` in `WORKDIR`) | `${D}${bindir}` in nInvaders and `usb-gadget-network` `do_install` |
+| `bindir` | `/usr/bin` | install path of `ninvaders` and `usb-gadget-network` |
+| `systemd_system_unitdir` | `/usr/lib/systemd/system`, where packages install systemd units | `usb-gadget-network.service` (Lab 13) |
+| `systemd_unitdir` | `/usr/lib/systemd` | `${systemd_unitdir}/network/70-usb-gadget.network`: networkd configuration shipped by a package (Lab 13) |
 | `DEPLOYDIR` | Output directory of `do_deploy`, copied to `DEPLOY_DIR_IMAGE` | `extlinux-conf` deploys `extlinux.conf` there |
 | `DEPLOY_DIR_IMAGE` | Where images, bootloaders, kernel and DTBs are deployed | `build/deploy-ti/images/beagley-custom/`; wic builds the FAT partition from it |
 
@@ -148,6 +150,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `CFLAGS` / `LDFLAGS` | Compiler and linker flags | `CFLAGS:append = " -std=gnu17 -fcommon"` fixes old C code |
 | `EXTRA_OEMAKE` | Extra arguments for `make` in `oe_runmake` | overrides the hard-coded `CC=gcc` and `CFLAGS` of the nInvaders Makefile |
 | `PACKAGE_ARCH` | Architecture of the produced package | `${MACHINE_ARCH}` for `extlinux-conf` (board-specific file) |
+| `FILES` | Which installed files go into which package; a file in `${D}` that no package takes fails QA with `installed-vs-shipped` | `FILES:${PN} += "${systemd_unitdir}/network"` in `usb-gadget-network` (Lab 13) |
 
 ---
 
@@ -157,6 +160,10 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 |---|---|---|
 | `do_compile` / `do_install` | Build, then install into `${D}` (→ package → rootfs) | nInvaders `do_install` |
 | `do_deploy` (`inherit deploy`) | Put files into `DEPLOY_DIR_IMAGE`, outside the rootfs | `extlinux-conf`: file goes to the FAT partition, not to the rootfs |
+| `inherit systemd` | `systemd.bbclass`: packages the units listed in `SYSTEMD_SERVICE` and enables them in the rootfs | `usb-gadget-network` (Lab 13) |
+| `SYSTEMD_SERVICE` | Units of a package handled by `systemd.bbclass` | `SYSTEMD_SERVICE:${PN} = "usb-gadget-network.service"` |
+| `SYSTEMD_AUTO_ENABLE` | `enable` (default) or `disable`: whether `systemctl enable` runs for the units at `do_rootfs` | `enable`: creates the symlink in `usb-gadget.target.wants/` from `WantedBy=` |
+| `do_rootfs` | Image task that installs the packages into the rootfs and runs their offline post-install steps | `systemctl enable` of our unit runs here; `bitbake <recipe>` alone does not update the rootfs tarball (Lab 13) |
 | `addtask` | Add a task to the task graph | `addtask deploy after do_compile before do_build` |
 | `do_image_wic[depends]` | Extra dependency of the wic image task | `+= "extlinux-conf:do_deploy"` because `extlinux-conf` is not an image package |
 | `do_configure` (kernel) | Creates the kernel `.config` | for `linux-bb.org` the meta-ti version in `setup-defconfig.inc`: defconfig + `merge_config.sh -m`; `bitbake -c configure [-f] virtual/kernel` checks fragments in seconds (Lab 11) |
@@ -177,8 +184,10 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `CONFIG_LOCALVERSION` | String appended to the kernel release (`uname -r`, `/lib/modules/<release>`) | `-beagley` in `enable-extra-options.cfg`: proves the fragment is applied (Lab 11) |
 | `CONFIG_IKCONFIG_PROC` | Kernel configuration readable at `/proc/config.gz` | from `bb.org_defconfig`; checks the configuration on the board |
 | `CONFIG_MEDIA_SUPPORT_FILTER` | Makes the `MEDIA_*_SUPPORT` options selectable; without it they are forced on | `=y` in `disable-unused.cfg` to drop TV, radio and SDR (Lab 11) |
-| `# CONFIG_X is not set` | Fragment syntax that disables an option | 100 lines in `disable-unused.cfg`; a line for an option without a prompt is dropped silently (Lab 11) |
-| `CONFIG_ROOT_NFS`, `CONFIG_IP_PNP` | Root filesystem over NFS, kernel IP configuration | built in; needed for NFS root (Lab 2) |
+| `# CONFIG_X is not set` | Fragment syntax that disables an option; `CONFIG_X=n` is read the same way, but this is the form kconfig writes | 101 lines in `disable-unused.cfg`; a line for an option without a prompt is dropped silently (Lab 11); a malformed line silently becomes a comment (Lab 13) |
+| `CONFIG_DUMMY` | Dummy network driver; built in, it creates `dummy0` at boot | `=y` in `bb.org_defconfig`, off in `disable-unused.cfg` (Lab 13) |
+| `CONFIG_USB_DWC3_DUAL_ROLE`, `CONFIG_USB_ROLE_SWITCH` | DWC3 host and device support, USB role switch class | from `bb.org_defconfig`; with `usb-role-switch` in the DTS the USB-C port starts in the `device` role (Lab 13) |
+| `CONFIG_ROOT_NFS`, `CONFIG_IP_PNP` | Root filesystem over NFS, kernel IP configuration | built in; needed for NFS root (Lab 2, the `nfs` label of Lab 13) |
 | `CONFIG_VFAT_FS` | FAT filesystem | built in; mounts `/boot/firmware` (Lab 10) |
 
 ---
@@ -205,6 +214,23 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `kernel_addr_r` / `fdt_addr_r` / `fdtoverlay_addr_r` | RAM load addresses for kernel, DTB and overlays | used by extlinux; and by `load` + `booti` for a manual boot |
 | `MENU TITLE` | Enables the interactive boot menu | `BeagleY-AI boot menu` |
 | `TIMEOUT` / `DEFAULT` | Menu timeout (tenths of a second) / default label | `30` / `beagley` |
-| `LABEL` / `MENU LABEL` | Boot entry and its menu text | `beagley`, `safe` |
+| `LABEL` / `MENU LABEL` | Boot entry and its menu text | `beagley`, `safe`, `nfs` (Lab 13) |
 | `KERNEL` / `FDT` / `APPEND` | Kernel, DTB and kernel command line | `../Image`, `../dtb/ti/k3-am67a-beagley-ai.dtb`, `root=/dev/mmcblk1p2 ...` |
 | `FDTOVERLAYS` | Space-separated `.dtbo` list applied to the DTB | commented out by default; enabled on the board |
+| `root=/dev/nfs`, `nfsroot=`, `ip=` | Kernel command line for an NFS root: server and path, static IP (`<client>:<server>:<gw>:<mask>:<host>:<dev>:off`) | `APPEND` of the `nfs` label; the `<server>` field is empty because `systemd-network-generator` reads it as `<peer>` (Lab 13) |
+
+---
+
+## systemd units and networkd (Lab 13)
+
+| Name | What it is for | How we use it |
+|---|---|---|
+| `Type=oneshot` + `RemainAfterExit=yes` | The service runs a command once and is then shown as `active (exited)`, so `ExecStop=` runs on stop | `usb-gadget-network.service`: create the gadget at start, remove it at stop |
+| `[Install] WantedBy=` | Target that pulls the unit in when it is enabled (symlink in `<target>.wants/`) | `usb-gadget.target` |
+| `usb-gadget.target` | systemd target started by udev when a UDC appears (`99-systemd.rules`) | starts our gadget service at boot |
+| `[Match] Name=` | Which interfaces a `.network` file applies to | `usb0` in `70-usb-gadget.network` |
+| `RequiredForOnline=` | Whether the link counts for `network-online.target` | `no` for `usb0`: the host cable is optional |
+| `DHCPServer=` | Run the networkd DHCP server on the link | `yes` on `usb0`, address `192.168.7.2/24` |
+| `EmitRouter=` / `EmitDNS=` (`[DHCPServer]`) | Send a default router / DNS server to the clients (both default to `yes`) | `no`: the host must not route its traffic through the board |
+| `[DHCPServerStaticLease]` | Fixed address for a client MAC | `02:be:ac:00:00:01` → `192.168.7.1` |
+| `KeepConfiguration=` | Keep addresses when networkd stops or reconfigures | not set by us; `yes` by default when `/` is on NFS, so the generated `70-eth0.network` is safe |

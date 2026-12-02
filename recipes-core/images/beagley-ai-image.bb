@@ -11,6 +11,7 @@ IMAGE_INSTALL:append = "\
     openssh-sftp-server \
     kernel-modules \
     ninvaders \
+    usb-gadget-network \
 "
 
 IMAGE_FEATURES += " debug-tweaks"

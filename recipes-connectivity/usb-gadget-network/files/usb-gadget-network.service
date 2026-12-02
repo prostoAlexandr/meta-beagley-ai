@@ -1,0 +1,13 @@
+[Unit]
+Description=USB NCM network gadget on the USB-C port
+Requires=sys-kernel-config.mount
+After=sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/usb-gadget-network start
+ExecStop=/usr/bin/usb-gadget-network stop
+
+[Install]
+WantedBy=usb-gadget.target

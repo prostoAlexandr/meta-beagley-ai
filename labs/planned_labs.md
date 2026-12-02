@@ -305,34 +305,6 @@ The "TI firmware and accelerators" lab installs TI's ready-made echo firmware. T
 
 ---
 
-## Network setup: DHCP on Ethernet and networking over USB
-
-**Goal:** understand how the network is configured in our image, find out why Ethernet does not get a DHCP address when the cable is plugged in, and set up the USB-C port as a USB network device (gadget) so that the host gets a network connection to the board over USB.
-
-**Background (known issue):** when the cable is plugged into the Ethernet port, the board does not get an address over DHCP. What we found in the build (checked 2026-11-29), the cause is **not found yet** and needs the board:
-
-* **systemd-networkd manages the network.** It comes with poky's `systemd` `PACKAGECONFIG` (`networkd`, `resolved`) and is enabled in the rootfs together with `systemd-resolved` and `systemd-networkd-wait-online`. `/etc/resolv.conf` points to `/etc/resolv-conf.systemd`. There is no ifupdown (`/etc/network` does not exist); `busybox-udhcpc` is installed but nothing calls it.
-* **Our layer has no network configuration.** `/etc/systemd/network/` is empty. The only file that matches Ethernet is systemd's own `/usr/lib/systemd/network/80-wired.network`: `Type=ether`, `Name=!veth*`, `KernelCommandLine=!nfsroot`, `KernelCommandLine=!ip`, `DHCP=yes`. Our `extlinux.conf` has no `ip=` or `nfsroot=`, so on paper it should match and start DHCP. What breaks on the board is the first thing to find.
-* **Hardware:** the Ethernet is the CPSW3G switch of the SoC (`CONFIG_TI_K3_AM65_CPSW_NUSS=y`, `CONFIG_TI_K3_AM65_CPSW_SWITCHDEV=y`) with a DP83867 PHY (`CONFIG_DP83867_PHY=y`). The interface name may be `eth0` or `end0`, depending on the `99-default.link` naming policy.
-* **USB:** `usb0` (the USB-C port, DWC3, `CONFIG_USB_DWC3_DUAL_ROLE=y`, `CONFIG_USB_DWC3_AM62=y`) has `dr_mode = "otg"` and `usb-role-switch` in our DTS. `usb1` (Cadence USB 3, USB-A ports) is `dr_mode = "host"`. The kernel has the gadget framework built in: `CONFIG_USB_GADGET=y`, `CONFIG_USB_LIBCOMPOSITE=y`, configfs with the `ncm`, `ecm`, `eem` and `rndis` functions, and the legacy `g_ether` as a module (`CONFIG_USB_ETH=m`). Nothing in the image creates a gadget: there is only systemd's `usb-gadget.target`. Which role `usb0` takes when the USB-C cable goes to a PC is not checked yet.
-
-**Plan:**
-- Theory: the Linux network stack from the user's side (link, address, route, DNS), what systemd-networkd does with `.link`, `.network` and `.netdev` files and in which order it reads `/usr/lib/systemd/network`, `/run/systemd/network` and `/etc/systemd/network`, DHCP (DISCOVER, OFFER, REQUEST, ACK), link-local addresses. Compare with the other options in Yocto: ifupdown with `init-ifupdown`, ConnMan, NetworkManager.
-- Diagnose Ethernet on the board, with the cable plugged in after boot and before boot:
-  - link: `ip -d link`, `ethtool eth0` (or `end0`), `dmesg | grep -i -E 'cpsw|am65|dp83867|link'` (`Link is Up` / `Down`);
-  - networkd: `networkctl list`, `networkctl status -a`, `journalctl -u systemd-networkd -b`. Is the interface `configured`, `configuring`, `unmanaged` or `no-carrier`, and which `.network` file does it use?
-  - DHCP traffic: run `tcpdump` on the host or the router side (or `busybox udhcpc -i eth0 -f` on the board for comparison) and check the DHCP server of the network.
-- Find the cause and fix it the Yocto way: a recipe in our layer (for example `recipes-core/systemd-conf/` or a `systemd-conf_%.bbappend`) that installs our own `/etc/systemd/network/*.network` for Ethernet. Decide what `systemd-networkd-wait-online` should do when no cable is plugged in (boot delay, `--any`, `RequiredForOnline=no`).
-- Check the USB role: `cat /sys/class/usb_role/*/role`, `ls /sys/class/udc/`, `dmesg | grep -i -E 'dwc3|usb0|role'` with the USB-C cable to the PC. Find out how the role is chosen without a Type-C controller in the DTS (role switch from the ID / VBUS detection or a fixed `dr_mode`), and whether `dr_mode = "peripheral"` is needed: in an overlay (see "Writing and packaging your own DT overlay") or, if every board needs it, in our own `k3-am67a-beagley-custom.dts` that includes the board DTS.
-- Quick USB test: `modprobe g_ether` on the board, check `usb0` on the board and the new interface on the PC (`dmesg`, `ip link`), set static addresses by hand and `ping`.
-- The proper USB gadget: create it through configfs (`/sys/kernel/config/usb_gadget/`: vendor/product ID, strings, an `ncm` or `ecm` function, plus `rndis` if Windows hosts are needed) with a script and a systemd service tied to `usb-gadget.target`, or with an existing tool (check what poky and meta-openembedded have, for example `gadget-tool` / `libusbgx`). Package it as a recipe in our layer with fixed host and device MAC addresses.
-- Addresses over USB: a `.network` file for `usb0` with a static address and the networkd DHCP server (`DHCPServer=yes`, `[DHCPServer]`), so the PC gets an address automatically, like `192.168.7.2` on BeagleBoard.org images. Optionally: link-local only, or sharing the board's Ethernet connection with the PC (`IPMasquerade=`).
-- Check: plug and unplug both cables in any order and after a reboot; `ssh root@<board>` over Ethernet and over USB.
-
-**Done when:** the cause of the missing DHCP address on Ethernet is found and explained; Ethernet gets an address when the cable is plugged in before or after boot; when the board is connected to a PC by USB-C the PC gets a network interface with an address from the board without manual steps, and `ssh` works over both links; all network configuration comes from recipes in our layer.
-
----
-
 # Learning path
 
 The plan goes from the foundation (what boots) to the build system on top of it (how Yocto builds it).
@@ -349,7 +321,7 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 | — | Kernel and security | Lab 5, Lab 11, Lab 12 | Out-of-tree kernel driver for the LCD1602; Updating the kernel version; TrustZone and OP-TEE; OpenSSH |
 | — | Image content and hardware enablement | | Boot-time services audit; TI firmware and accelerators |
 | — | Real time: Linux and the R5F cores | | PREEMPT_RT in our kernel; Zephyr on the R5F real-time core |
-| — | Networking | | Network setup: DHCP on Ethernet and networking over USB |
+| — | Networking | Lab 13 | |
 
 ### How to investigate on your own
 

@@ -1,0 +1,21 @@
+# USB NCM gadget (usb0, created by usb-gadget-network.sh): static address and a DHCP server for the PC
+[Match]
+Name=usb0
+
+[Link]
+# The USB link is optional: do not hold network-online.target while the PC is not connected
+RequiredForOnline=no
+
+[Network]
+Address=192.168.7.2/24
+DHCPServer=yes
+
+[DHCPServer]
+# Point-to-point link to the PC only: no default route and no DNS for the PC
+EmitRouter=no
+EmitDNS=no
+
+[DHCPServerStaticLease]
+# PC side of the gadget (HOST_ADDR in usb-gadget-network.sh)
+MACAddress=02:be:ac:00:00:01
+Address=192.168.7.1

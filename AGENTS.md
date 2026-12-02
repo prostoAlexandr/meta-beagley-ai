@@ -32,8 +32,10 @@ documentation or the "Known issues" list up to date.
 - Tracked by git: `conf/`, `recipes-*/`, `labs/`, `kas-project*.yml`, `README.md`, `AGENTS.md`, `COPYING.MIT`.
 - `labs/` holds the user's lab write-ups (`labN_<name>.md`, in English), `planned_labs.md` (future labs and
   known issues) and `yocto_glossary.md` (the variables used in the layer and the labs, by category). It is
-  documentation only; BitBake does not parse it. See "Lab workflow" below.- **Not tracked** (`.gitignore`) and must not be edited or committed:
-  `build/`, `poky/`, `meta-openembedded/`, `meta-arm/`, `meta-ti/` — these are cloned by kas.
+  documentation only; BitBake does not parse it. See "Lab workflow" below.
+- **Not tracked** (`.gitignore`) and must not be edited or committed:
+  `build/`, `poky/`, `meta-openembedded/`, `meta-arm/`, `meta-ti/` — these are cloned by kas;
+  `nfs/` — the unpacked rootfs served over NFS (the host's `/nfs` export is a symlink to it).
   Reading them for reference is fine and encouraged (e.g. `meta-ti/meta-beagle/conf/machine/beagley-ai.conf`,
   `meta-ti/meta-ti-bsp/conf/machine/include/k3.inc`, `meta-ti/meta-ti-bsp/conf/multiconfig/k3r5.conf`).
 - Builds are usually run via `kas-container`: inside the container the repository is
@@ -80,6 +82,15 @@ kas-container shell kas-project.yml -c "bitbake <recipe>"         # single recip
 kas-container shell kas-project.yml -c "bitbake -e <recipe> | grep ^VAR="   # inspect a variable
 kas-container shell kas-project.yml -c "bitbake-layers show-appends"
 kas lock --update kas-project.yml                                 # refresh kas-project.lock.yml
+```
+
+Deploy a new rootfs for the `nfs` boot label (rebuild the image first; `bitbake <recipe>` alone does not
+update the tarball). **Switch the board off before replacing `/nfs`**: removing the directories under a
+running board detaches its `/proc`, `/sys`, `/dev` and `/run` mounts.
+
+```sh
+sudo rm -rf /nfs/*
+sudo tar xpf build/deploy-ti/images/beagley-custom/beagley-ai-image-beagley-custom.rootfs.tar.xz -C /nfs
 ```
 
 A full build from scratch takes hours and tens of GB. Do not start one unless the user asks;
