@@ -13,6 +13,7 @@ modules, custom kernel config fragments and a custom recipe.
 |---|---|
 | `kas-project.yml` | kas configuration: machine, distro, target and the list of dependency layers |
 | `kas-project.lock.yml` | pinned commits of the dependencies (reproducible builds) |
+| `Makefile` | host shortcuts: `make kernel`, `make distro`, `make run-container` (kas-container), `make deploy` / `make undeploy` (TFTP bind mount and `/nfs` rootfs for a network boot) |
 | `conf/layer.conf` | registers the `meta-beagley-ai` layer, priority 6, compatible with `scarthgap` |
 | `conf/machine/beagley-custom.conf` | `beagley-custom` machine on top of `beagley-ai` from `meta-beagle` |
 | `conf/machine/beagley-custom-k3r5.conf` | companion machine for the R5F core (required by the `k3r5` multiconfig) |

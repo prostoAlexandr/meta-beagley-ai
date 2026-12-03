@@ -29,7 +29,7 @@ documentation or the "Known issues" list up to date.
 
 ## Layout
 
-- Tracked by git: `conf/`, `recipes-*/`, `labs/`, `kas-project*.yml`, `README.md`, `AGENTS.md`, `COPYING.MIT`.
+- Tracked by git: `conf/`, `recipes-*/`, `labs/`, `kas-project*.yml`, `Makefile`, `README.md`, `AGENTS.md`, `COPYING.MIT`.
 - `labs/` holds the user's lab write-ups (`labN_<name>.md`, in English), `planned_labs.md` (future labs and
   known issues) and `yocto_glossary.md` (the variables used in the layer and the labs, by category). It is
   documentation only; BitBake does not parse it. See "Lab workflow" below.
@@ -76,6 +76,9 @@ documentation or the "Known issues" list up to date.
 
 ## Commands
 
+The `Makefile` in the repository root wraps the common ones: `make distro` (full image), `make kernel`
+(`bitbake linux-bb.org`), `make run-container` (interactive kas shell), `make deploy` / `make undeploy`.
+
 ```sh
 kas-container build kas-project.yml                              # full image
 kas-container shell kas-project.yml -c "bitbake <recipe>"         # single recipe
@@ -84,11 +87,16 @@ kas-container shell kas-project.yml -c "bitbake-layers show-appends"
 kas lock --update kas-project.yml                                 # refresh kas-project.lock.yml
 ```
 
-Deploy a new rootfs for the `nfs` boot label (rebuild the image first; `bitbake <recipe>` alone does not
-update the tarball). **Switch the board off before replacing `/nfs`**: removing the directories under a
-running board detaches its `/proc`, `/sys`, `/dev` and `/run` mounts.
+Deploy for a network boot (rebuild the image first; `bitbake <recipe>` alone does not update the rootfs
+tarball): `make deploy` bind-mounts `build/deploy-ti/images/beagley-custom` read-only at `/srv/tftp/beagley`
+(kernel, DTBs and overlays over TFTP; the mount does not survive a host reboot) and unpacks the rootfs tarball
+into `/nfs`. On the board: stop autoboot, `run envboot`, `run netboot`. **Switch the board off before
+replacing `/nfs`**: removing the directories under a running board detaches its `/proc`, `/sys`, `/dev` and
+`/run` mounts. `make deploy` refuses while an NFS client is connected and asks before replacing `/nfs`;
+it uses `sudo`, so leave running it to the user. The manual equivalent:
 
 ```sh
+sudo mount --bind -o ro build/deploy-ti/images/beagley-custom /srv/tftp/beagley
 sudo rm -rf /nfs/*
 sudo tar xpf build/deploy-ti/images/beagley-custom/beagley-ai-image-beagley-custom.rootfs.tar.xz -C /nfs
 ```

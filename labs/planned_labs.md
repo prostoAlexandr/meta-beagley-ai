@@ -13,23 +13,6 @@ The list has two parts:
 
 # Fundamentals
 
-## Manual boot and TFTP from the U-Boot console
-
-**Goal:** boot Linux by hand from U-Boot, without extlinux, and then load the kernel and DTB over the network.
-
-**Background:** Lab 10 showed the boot chain and the U-Boot standard boot. This lab makes each step explicit. It is also the "Going further" part of the original Bootlin Lab 2: no SD card reflash for every kernel test.
-
-**Plan:**
-- Draw the boot chain ROM → `tiboot3.bin` → `tispl.bin` → `u-boot.img` → Linux: which file, from where, loaded by whom.
-- Boot from the U-Boot console with `load mmc 1:1 ${kernel_addr_r} /Image`, `load ... ${fdt_addr_r} ...`, `setenv bootargs ...` and `booti`.
-- Apply an overlay by hand with `fdt addr`, `fdt resize` and `fdt apply`, and compare with `FDTOVERLAYS`.
-- Install `tftpd-hpa` on the host, put `Image` and the DTB there, and load them with `tftp`.
-- Find out why `saveenv` does not work here (`Loading Environment from nowhere`) and use `uEnv.txt` or a boot script instead.
-
-**Done when:** the board boots a kernel from TFTP with the rootfs over NFS, without touching the SD card.
-
----
-
 ## Writing and packaging your own DT overlay
 
 **Goal:** write Device Tree overlays for our own hardware, build and deploy them with our layer, and enable them through `extlinux.conf`.
@@ -106,6 +89,31 @@ Overlay or base DTB? The base DTB describes hardware that every board running ou
 - sstate: why a rebuild takes minutes, `bitbake-dumpsig` / `bitbake-diffsigs` to see why a task was re-run.
 
 **Done when:** you can explain for any file on the SD card which recipe and task produced it, and for any rebuild why it happened.
+
+---
+
+## Layer map: BSP, distro and the vendor images
+
+**Goal:** know for every layer in `kas-project.yml` why it is there, what it gives our image and who maintains it. Find out which layers and distro the official images are built from, so it is clear why our build does not behave like them out of the box.
+
+**Background:** the layers in `kas-project.yml` were picked at the start of the project from suggestions, without checking why each one is needed. Our image is BSP only: `meta-ti-bsp` and `meta-beagle` give the machine, kernel, U-Boot and firmware, but no distro policy (what runs at boot, how the USB port or the network is set up, which demos and SDK parts are installed). The two official images on disk are different products:
+
+* `beagley-ai-debian-13.6-iot-v7.1-k3-arm64-...img.xz` (BeagleBoard.org) is **Debian, not Yocto**. The board-specific user space (for example the USB gadget network) comes from Debian packages, not from any Yocto layer.
+* `beagley-ai-edge-ai-11.00.00.08-2025-09-06.img.xz` (TI Edge AI SDK) is Yocto, but with the TI distro **Arago**, not poky. Strings in the image show `Arago 2025.01`, package feeds `.../arago-master/prod/j722s-evm/...` and `Kernel fitImage for Arago/6.12.17+git/j722s-evm`. So it is built for `MACHINE = j722s-evm` (the TI EVM) with the TI kernel 6.12, not `linux-bb.org`, and the BeagleY-AI is enabled through overlays (`k3-am67a-beagley-ai-edgeai-apps.dtbo`, `k3-am67a-beagley-ai-csi0-imx219.dtbo`). The distro and SDK layers (Arago, the TI SDK and Edge AI layers) are not in our `kas-project.yml`.
+
+What is already known from the `layer.conf` files: `meta-beagley-ai` → `meta-ti-bsp`, `meta-beagle`; `meta-beagle` → `meta-ti-bsp`; `meta-ti-bsp` → `core`, `meta-arm` (and recommends `openembedded-layer`, used through `BBFILES_DYNAMIC`); `meta-arm` → `arm-toolchain`. `meta-yocto-bsp` (the poky reference boards) may not be needed at all. `meta-ti-extras` is not used: it has the CC33xx Wi-Fi firmware and an old USB gadget recipe for the BeagleBone (`gadget-init`, `COMPATIBLE_MACHINE = "(ti33x)"`).
+
+**Plan:**
+- Inventory: `bitbake-layers show-layers`; for each layer write down the repository, the maintainer (`README`, `MAINTAINERS`), `LAYERDEPENDS`, `LAYERRECOMMENDS`, `BBFILES_DYNAMIC`, and draw the dependency graph. Classify each layer: core, distro, SoC vendor BSP, board BSP, software collection, proprietary firmware.
+- What each layer really gives us: `bitbake-layers show-recipes`, `show-appends`, `show-overlayed`; for the packages of the image manifest, find the recipe (`oe-pkgdata-util lookup-recipe`) and its file (`bitbake -e <recipe> | grep ^FILE=`). Remove a suspected unused layer (`meta-yocto-bsp`, `meta-oe`) and check with `bitbake -p` and an image build what breaks.
+- The layer ecosystem: the OpenEmbedded Layer Index (layers.openembedded.org): find a recipe across all layers (`cc33xx-fw`, the gadget setup), check the branch compatibility. What "Yocto Project Compatible" means and `yocto-check-layer`.
+- How TI assembles its SDK: TI's `oe-layersetup` tool and its config files for the Processor SDK and the Edge AI SDK (scarthgap / 11.x). List their layers and commits and compare with ours. Read the Arago distro config (`DISTRO_FEATURES`, init manager, package format) and the image recipes and packagegroups of the SDK image.
+- The official images: on the board (or loop-mounted read-only on the host) record `/etc/os-release`, `uname -a`, `/proc/device-tree/compatible`, the boot files (`uEnv.txt` / `extlinux.conf`), the package list (`opkg list-installed` on Arago, `dpkg -l` on Debian), and find which package sets up the USB gadget network (`opkg search` / `dpkg -S` on the file of its systemd unit or script).
+- Comparison table: feature (USB gadget network, Wi-Fi, GPU, C7x / NPU, camera overlays, kernel, init, package manager) × image (ours, TI Arago Edge AI, BeagleBoard.org Debian) → where it comes from (layer + recipe, or Debian package).
+- Decide for each missing feature, without implementing it here: add a layer, take a recipe into our layer, or write our own. The firmware and accelerator part goes to "TI firmware and accelerators".
+- Optional: build TI's own image with `oe-layersetup` in a separate directory (hours and tens of GB) and compare.
+
+**Done when:** for every layer in `kas-project.yml` there is a line with its role, source and what it gives our image (and unused layers are removed or justified), there is a dependency graph, and the comparison table explains for each feature of the official images which layer or package provides it and why our image does not have it.
 
 ---
 
@@ -212,6 +220,32 @@ The kernel is also tied to our two config fragments (a renamed or removed option
 
 ---
 
+## FIT images, verified boot and the K3 chain of trust
+
+**Goal:** understand what a FIT image (Flattened Image Tree) is, why it replaced the legacy `uImage`, how Yocto builds and signs it, how to boot it correctly from U-Boot, and where it fits into secure boot on the AM67A: who checks what, from the ROM to the kernel.
+
+**Background:** we never asked for a FIT, but the build makes one. meta-ti `k3.inc` sets `KERNEL_IMAGETYPES = "Image fitImage"`, `KERNEL_CLASSES += "kernel-fitimage"`, `UBOOT_SIGN_ENABLE = "1"`, `UBOOT_SIGN_KEYNAME ?= "custMpk"`, `UBOOT_SIGN_KEYDIR ?= "${TI_SECURE_DEV_PKG}/keys"`, `FIT_HASH_ALG ?= "sha512"`, `FIT_SIGN_ALG ?= "rsa4096"`; load addresses come from `ti-soc.inc` (`UBOOT_LOADADDRESS = "0x82000000"`). What we found in Lab 14 (2026-12-03):
+
+* Our `fitImage` (12.6 MiB, source `build/deploy-ti/images/beagley-custom/fitImage-its-beagley-custom`) has the gzip kernel (`load = <0x82000000>`), the base DTB and about 40 BeagleBoard.org overlays (`load = <0x88000000>`), one configuration per DTB / DTBO (`default = "conf-ti_k3-am67a-beagley-ai.dtb"`), `sha512` hashes and `sha512,rsa4096` signatures with `key-name-hint = "custMpk"`.
+* U-Boot is built with `CONFIG_FIT=y`, `CONFIG_FIT_SIGNATURE=y`, `CONFIG_RSA=y`, and `u-boot.img` contains a public key (`rsa,modulus`, `required-mode`): `uboot-sign.bbclass` puts it into the U-Boot DTB. Whether U-Boot **requires** a valid signature is not checked yet.
+* We do not boot the FIT: extlinux loads `Image` + DTB, so anyone who can write the FAT partition can replace the kernel, and the signatures do nothing. The FIT still takes 12.6 MiB in the rootfs `/boot` (part of the known issue "System updates and the duplicated kernel / DTBs").
+* `tispl.bin` and `u-boot.img` are FIT images too (built by binman), but their parts are checked by TI's own scheme: an X.509 certificate per part (`cert.ti-spl.fit.images.{atf,dm,fdt-0,spl,tee}.ti-secure`, `cert.u-boot.fit.images.{uboot,fdt-0}.ti-secure` in the U-Boot build directory), verified by TIFS. These are the 5 + 2 `Authentication passed` lines in the boot log.
+* `custMpk` is TI's public development key, the same for everyone: signing with it shows the mechanism but protects nothing. The SoC is `HS-FS` (field securable): no customer keys in eFuse yet, so the ROM does not enforce a chain of trust. Enforcing it means converting the chip to `HS-SE` by burning eFuses, which is **irreversible**.
+
+**Plan:**
+- Theory: the legacy `uImage` (64-byte header, one image, CRC32) and its limits; FIT as a DTB with `images` and `configurations`; hashes vs signatures; why the configuration is signed and not each image alone (mix-and-match attack). Verified boot (U-Boot) vs secure boot (ROM and TIFS) vs measured boot.
+- Read the FIT on the host: `sudo apt install u-boot-tools`, `dumpimage -l build/deploy-ti/images/beagley-custom/fitImage`, compare with the `.its`; `dtc -I dtb -O dts` of the FIT itself (it is a DTB).
+- How Yocto builds it: `poky/meta/classes-recipe/kernel-fitimage.bbclass` and `uboot-sign.bbclass` (scarthgap), `conf/image-fitimage.conf`; the task that assembles it, the variables (`FIT_*`, `UBOOT_SIGN_*`, `KERNEL_IMAGETYPES`), where the public key goes into the U-Boot DTB. Find who provides `TI_SECURE_DEV_PKG` (`ti-k3-secdev`).
+- Boot it by hand (with the TFTP setup from Lab 14): `tftp ${addr_fit} beagley/fitImage`, `iminfo`, `bootm ${addr_fit}#conf-ti_k3-am67a-beagley-ai.dtb`, then with an overlay configuration added (`#conf-...-i2c1-400000.dtbo`). Check in U-Boot's output which hashes and signatures it verified. Check whether extlinux / PXE can boot a FIT (`KERNEL` with `#<config>`).
+- Break it: change one byte of the kernel inside the FIT and see the hash error; boot an unsigned FIT and see whether U-Boot refuses it. Find the `/signature` node in the U-Boot control DTB (`fdt addr ${fdtcontroladdr}`, `fdt print /signature`) and its `required` property.
+- Own key: generate a key pair, sign the FIT with it (`UBOOT_SIGN_KEYDIR`, `UBOOT_SIGN_KEYNAME`, `FIT_GENERATE_KEYS`), make the signature required, and show that a FIT signed with `custMpk` or not signed at all is refused. Keep a recovery path (a spare SD card with the current image).
+- The K3 chain of trust, reading only, **no eFuse burning**: ROM → `tiboot3.bin` (X.509, MPK) → TIFS → `tispl.bin` parts → `u-boot.img` parts → kernel FIT. Which link is enforced on `HS-FS` and which only on `HS-SE`; where U-Boot's own signature check sits. TI documentation: Processor SDK "Foundational Components → U-Boot → Secure boot / FIT signature", the J722S TRM security chapter.
+- Decide for our firmware: boot the FIT instead of `Image` + DTB (one file, overlays as configurations, signatures), or stop building it (`KERNEL_IMAGETYPES:remove = "fitImage"` / `KERNEL_CLASSES:remove`) and remove it from the rootfs. Feed the result into "System updates and the duplicated kernel / DTBs".
+
+**Done when:** you can explain each node of our FIT and which Yocto variable produced it; the board boots the FIT by hand with and without an overlay configuration; a modified or wrongly signed FIT is refused by U-Boot (shown on the board); there is a diagram of the chain of trust with what is enforced on `HS-FS`; and there is a decision on keeping or dropping the FIT in our image.
+
+---
+
 ## Boot-time services audit
 
 **Goal:** list everything that starts when the board boots, understand what each item does and why it is there, and keep only what we need.
@@ -311,14 +345,14 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 
 | Stage | Topic | Done | Planned |
 |---|---|---|---|
-| 1 | Boot chain without Yocto: ROM, U-Boot, kernel, rootfs | Lab 1, Lab 10 | Manual boot and TFTP |
+| 1 | Boot chain without Yocto: ROM, U-Boot, kernel, rootfs | Lab 1, Lab 10, Lab 14 | |
 | 2 | Device Tree and overlays | Lab 10 | Writing and packaging your own DT overlay |
 | 3 | Yocto core concepts: task pipeline, packages vs deploy, sstate | Labs 2–4, Lab 10 | Build analysis |
 | 4 | Variables, overrides, layers | Labs 2, 4–6, 9 | Variables, overrides and layer priorities |
-| 5 | Vendor BSP (meta-ti) | Lab 6 (`k3r5`) | Reading the vendor BSP |
+| 5 | Vendor BSP (meta-ti) | Lab 6 (`k3r5`) | Layer map: BSP, distro and the vendor images; Reading the vendor BSP |
 | 6 | System updates | | System updates; then A/B updates |
 | — | Developer tools | Lab 7 (devtool), Lab 8 (SDK) | |
-| — | Kernel and security | Lab 5, Lab 11, Lab 12 | Out-of-tree kernel driver for the LCD1602; Updating the kernel version; TrustZone and OP-TEE; OpenSSH |
+| — | Kernel and security | Lab 5, Lab 11, Lab 12 | Out-of-tree kernel driver for the LCD1602; Updating the kernel version; TrustZone and OP-TEE; FIT images and verified boot; OpenSSH |
 | — | Image content and hardware enablement | | Boot-time services audit; TI firmware and accelerators |
 | — | Real time: Linux and the R5F cores | | PREEMPT_RT in our kernel; Zephyr on the R5F real-time core |
 | — | Networking | Lab 13 | |

@@ -63,7 +63,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `MACHINE_FEATURES` | Hardware features of the board; recipes and packagegroups react to them | `:append = " usbhost vfat serial"`; `:remove = "efi"` drops GRUB and switches the WKS (Lab 10) |
 | `PREFERRED_PROVIDER_virtual/kernel` | Recipe that provides the kernel | `linux-bb.org` (BeagleBoard.org kernel 6.12) |
 | `IMAGE_FSTYPES` | Output image formats | `+= "tar.xz wic"`: `tar.xz` for NFS, `wic` for the SD card (meta-ti adds `wic.xz wic.bmap`) |
-| `IMAGE_BOOT_FILES` | Files copied from `DEPLOY_DIR_IMAGE` to the FAT boot partition; `src;dst` renames | `:append` adds `Image`, the DTB to `dtb/ti/` and `extlinux.conf` to `extlinux/` (Lab 10) |
+| `IMAGE_BOOT_FILES` | Files copied from `DEPLOY_DIR_IMAGE` to the FAT boot partition; `src;dst` renames | `:append` adds `Image`, the DTB to `dtb/ti/` and `extlinux.conf` to `extlinux/` (Lab 10), `uEnv.txt` to the root (Lab 14) |
 | `WKS_FILE` | wic kickstart file that describes the SD card partitions | not set by us; `k3.inc` picks `sdimage-2part.wks` because `efi` is removed |
 | `EFI_PROVIDER` | EFI bootloader used when `efi` is in `MACHINE_FEATURES` | `grub-efi` from `k3.inc`; no longer used since Lab 10 |
 | `KERNEL_DEVICETREE` | DTBs and DTBOs built with the kernel | from `beagley-ai.conf`: `k3-am67a-beagley-ai.dtb` and its overlays |
@@ -114,11 +114,11 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 
 | Variable | What it is for | How we use it |
 |---|---|---|
-| `SRC_URI` | What to fetch: archives, git, local `file://` | nInvaders tarball; `file://extlinux.conf`; `file://enable-extra-options.cfg` and `file://disable-unused.cfg` via `:append`; the `tps65219` kernel patch added by `devtool finish` (Lab 12); the script, unit and `.network` files of `usb-gadget-network` (Lab 13) |
+| `SRC_URI` | What to fetch: archives, git, local `file://` | nInvaders tarball; `file://extlinux.conf`; `file://enable-extra-options.cfg` and `file://disable-unused.cfg` via `:append`; the `tps65219` kernel patch added by `devtool finish` (Lab 12); the script, unit and `.network` files of `usb-gadget-network` (Lab 13); `file://uEnv.txt` in `extlinux-conf` and the U-Boot fragment `file://net-fast-arp.cfg` (Lab 14) |
 | `SRC_URI[sha256sum]` | Checksum of a downloaded archive | nInvaders tarball |
 | `SOURCEFORGE_MIRROR` | Base URL of the SourceForge downloads | nInvaders `SRC_URI` |
 | `THISDIR` | Directory of the file being parsed | `${THISDIR}/files` in the bbappends |
-| `FILESEXTRAPATHS` | Extra directories to search for `file://` entries | `:prepend := "${THISDIR}/files:"` in the kernel and `base-files` bbappends |
+| `FILESEXTRAPATHS` | Extra directories to search for `file://` entries | `:prepend := "${THISDIR}/files:"` in the kernel, `base-files` and U-Boot (Lab 14) bbappends |
 | `FILESPATH` | Final search list for `file://`, built from `FILESEXTRAPATHS` and `FILESOVERRIDES` | explains why our files win over the originals (Lab 5); `devtool modify` prepends `workspace/sources/<recipe>/oe-local-files`, so the fragment copies there are used instead of the layer ones (Lab 12) |
 | `FILESOVERRIDES` | Override names tried as subdirectories (`files/<override>/`) | `files/beagley-distro/motd` (distro), `files/beagley-custom/fstab` (machine) |
 
@@ -136,7 +136,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `bindir` | `/usr/bin` | install path of `ninvaders` and `usb-gadget-network` |
 | `systemd_system_unitdir` | `/usr/lib/systemd/system`, where packages install systemd units | `usb-gadget-network.service` (Lab 13) |
 | `systemd_unitdir` | `/usr/lib/systemd` | `${systemd_unitdir}/network/70-usb-gadget.network`: networkd configuration shipped by a package (Lab 13) |
-| `DEPLOYDIR` | Output directory of `do_deploy`, copied to `DEPLOY_DIR_IMAGE` | `extlinux-conf` deploys `extlinux.conf` there |
+| `DEPLOYDIR` | Output directory of `do_deploy`, copied to `DEPLOY_DIR_IMAGE` | `extlinux-conf` deploys `extlinux.conf` and `uEnv.txt` (Lab 14) there |
 | `DEPLOY_DIR_IMAGE` | Where images, bootloaders, kernel and DTBs are deployed | `build/deploy-ti/images/beagley-custom/`; wic builds the FAT partition from it |
 
 ---
@@ -177,18 +177,30 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 |---|---|---|
 | `KERNEL_CONFIG_FRAGMENTS` | meta-ti list of `.cfg` fragments merged into `.config` by `merge_config.sh` (`setup-defconfig.inc`); `SRC_URI` alone only fetches them | `${WORKDIR}/enable-extra-options.cfg` and `${WORKDIR}/disable-unused.cfg` (Lab 11) |
 | `KERNEL_LOCALVERSION` | Suffix passed to the kernel build, added after `CONFIG_LOCALVERSION` | `-ti` from `setup-defconfig.inc`; gives `6.12.57-beagley-ti`; exported as `LOCALVERSION`, so a devtool build gets no `+` and the rootfs modules still load (Lab 12) |
-| `SOURCE_DATE_EPOCH` | Fixed timestamp for reproducible builds, from the source (git commit date) | becomes the kernel `KBUILD_BUILD_TIMESTAMP` shown in `/proc/version`; computed once per devtool workspace, so it is not a build time (Lab 12) |
+| `SOURCE_DATE_EPOCH` | Fixed timestamp for reproducible builds, from the source (git commit date) | becomes the kernel `KBUILD_BUILD_TIMESTAMP` shown in `/proc/version`; computed once per devtool workspace, so it is not a build time (Lab 12); this is why `uname -v` cannot tell two kernel builds apart (Lab 14) |
 | `CONFIG_PREEMPT_RT` / `CONFIG_PREEMPT` | Fully preemptible real-time kernel / low-latency desktop preemption | `PREEMPT_RT=y` from `bb.org_defconfig`; with RT the atomic power-off I2C write failed, with `PREEMPT` it worked (Lab 12) |
 | `CONFIG_I2C_CHARDEV` | `/dev/i2c-*` for user space | in `enable-extra-options.cfg`; also enabled by `bb.org_defconfig` |
 | `CONFIG_DYNAMIC_DEBUG` | Runtime-switchable kernel debug messages | in `enable-extra-options.cfg`; also enabled by `bb.org_defconfig` |
 | `CONFIG_LOCALVERSION` | String appended to the kernel release (`uname -r`, `/lib/modules/<release>`) | `-beagley` in `enable-extra-options.cfg`: proves the fragment is applied (Lab 11) |
 | `CONFIG_IKCONFIG_PROC` | Kernel configuration readable at `/proc/config.gz` | from `bb.org_defconfig`; checks the configuration on the board |
+| `CONFIG_DEFAULT_HOSTNAME` | Hostname the kernel uses before user space sets one | temporary `"lab14-tftp"` marker in a fragment to tell the TFTP kernel from the SD one in `/proc/config.gz`, then removed (Lab 14) |
 | `CONFIG_MEDIA_SUPPORT_FILTER` | Makes the `MEDIA_*_SUPPORT` options selectable; without it they are forced on | `=y` in `disable-unused.cfg` to drop TV, radio and SDR (Lab 11) |
 | `# CONFIG_X is not set` | Fragment syntax that disables an option; `CONFIG_X=n` is read the same way, but this is the form kconfig writes | 101 lines in `disable-unused.cfg`; a line for an option without a prompt is dropped silently (Lab 11); a malformed line silently becomes a comment (Lab 13) |
 | `CONFIG_DUMMY` | Dummy network driver; built in, it creates `dummy0` at boot | `=y` in `bb.org_defconfig`, off in `disable-unused.cfg` (Lab 13) |
 | `CONFIG_USB_DWC3_DUAL_ROLE`, `CONFIG_USB_ROLE_SWITCH` | DWC3 host and device support, USB role switch class | from `bb.org_defconfig`; with `usb-role-switch` in the DTS the USB-C port starts in the `device` role (Lab 13) |
 | `CONFIG_ROOT_NFS`, `CONFIG_IP_PNP` | Root filesystem over NFS, kernel IP configuration | built in; needed for NFS root (Lab 2, the `nfs` label of Lab 13) |
 | `CONFIG_VFAT_FS` | FAT filesystem | built in; mounts `/boot/firmware` (Lab 10) |
+
+---
+
+## U-Boot configuration (Lab 14)
+
+| Name | What it is for | How we use it |
+|---|---|---|
+| `*.cfg` in the U-Boot `SRC_URI` | Kconfig fragments merged into the U-Boot `.config` by `u-boot-configure.inc` (`merge_config.sh -m`); no separate list variable, rejected values are dropped silently | `net-fast-arp.cfg` from `recipes-bsp/u-boot/u-boot-bb.org_%.bbappend`; check `build/.config` of `u-boot-bb.org` |
+| `CONFIG_ARP_TIMEOUT` / `CONFIG_NET_RETRY_COUNT` | Wait before an ARP request is repeated (ms) / number of tries | `5000` / `5` by default; `500` / `20` in `net-fast-arp.cfg`: the first ARP after link-up is lost, so each network file cost 5 s |
+| `CONFIG_ENV_IS_NOWHERE` | No storage for the environment: every boot uses the compiled-in default, `saveenv` cannot save | default of `u-boot-bb.org`; why we keep `netboot` in `uEnv.txt` |
+| `CONFIG_TFTP_BLOCKSIZE` / `CONFIG_TFTP_WINDOWSIZE` | TFTP data block size / blocks sent before waiting for an ACK | `1468` (fits a 1500-byte MTU) / `1`: one ACK per block, ~10 MB/s on our link |
 
 ---
 
@@ -204,19 +216,27 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 
 ---
 
-## U-Boot environment and extlinux (Lab 10)
+## U-Boot environment, extlinux and PXE (Labs 10, 14)
 
 | Name | What it is for | How we use it |
 |---|---|---|
-| `boot_targets` | Boot devices scanned by `bootflow scan` | `mmc1` (SD card) |
-| `bootmeths` | Boot methods tried on each partition, in order | `script extlinux efi pxe` |
+| `bootcmd` | Command run when autoboot is not stopped | default: `run envboot; bootflow scan -lb` (plus LED commands) |
+| `envboot` / `uenvcmd` | `envboot` imports `uEnv.txt` from the FAT partition before `bootflow scan` and runs `uenvcmd` if set | our `uEnv.txt` defines only `netboot`, so the normal boot is unchanged; `run envboot` by hand after stopping autoboot (Lab 14) |
+| `netboot` | Our own command in `uEnv.txt`, not a U-Boot variable | `setenv ipaddr ...; setenv serverip ...; pxe get && pxe boot` (Lab 14) |
+| `boot_targets` | Boot devices scanned by `bootflow scan` | `mmc1` (SD card); `ethernet` to scan the network (Lab 14) |
+| `bootmeths` | Boot methods tried on each partition, in order | `script extlinux efi pxe`; while it is set, `bootflow scan <label>` fails silently, `setenv bootmeths` deletes the order (Lab 14) |
 | `fdtfile` | Default DTB name | `ti/k3-am67a-beagley-ai.dtb` |
-| `kernel_addr_r` / `fdt_addr_r` / `fdtoverlay_addr_r` | RAM load addresses for kernel, DTB and overlays | used by extlinux; and by `load` + `booti` for a manual boot |
-| `MENU TITLE` | Enables the interactive boot menu | `BeagleY-AI boot menu` |
-| `TIMEOUT` / `DEFAULT` | Menu timeout (tenths of a second) / default label | `30` / `beagley` |
-| `LABEL` / `MENU LABEL` | Boot entry and its menu text | `beagley`, `safe`, `nfs` (Lab 13) |
-| `KERNEL` / `FDT` / `APPEND` | Kernel, DTB and kernel command line | `../Image`, `../dtb/ti/k3-am67a-beagley-ai.dtb`, `root=/dev/mmcblk1p2 ...` |
-| `FDTOVERLAYS` | Space-separated `.dtbo` list applied to the DTB | commented out by default; enabled on the board |
+| `kernel_addr_r` / `fdt_addr_r` / `fdtoverlay_addr_r` | RAM load addresses for kernel, DTB and overlays | used by extlinux; and by `load` / `tftp` + `booti` for a manual boot (Lab 14) |
+| `pxefile_addr_r` | RAM address for the PXE menu file | `0x80100000`, used by `pxe get` (Lab 14) |
+| `bootargs` | Kernel command line passed by `booti` (written to `/chosen/bootargs`) | set by hand for a manual SD or NFS boot (Lab 14) |
+| `ipaddr` / `serverip` | Board IP / TFTP server IP | `10.42.0.100` / `10.42.0.1`, set by hand or by `dhcp` (Lab 14) |
+| `autoload` | Whether `dhcp` also downloads the boot file by TFTP | `no` before `dhcp` (Lab 14) |
+| `bootfile` | Boot file name; its directory is the base for relative PXE menu paths | not set: menu paths start at the TFTP root, `pxe get` prints `Config file '<NULL>' found` (Lab 14) |
+| `MENU TITLE` | Enables the interactive boot menu | `BeagleY-AI boot menu`; `BeagleY-AI network boot (TFTP + NFS)` in the PXE menu (Lab 14) |
+| `TIMEOUT` / `DEFAULT` | Menu timeout (tenths of a second) / default label | `30` / `beagley`; PXE menu `50` / `tftp-nfs` (Lab 14) |
+| `LABEL` / `MENU LABEL` | Boot entry and its menu text | `beagley`, `safe`, `nfs` (Lab 13); `tftp-nfs`, `tftp-nfs-i2c400` in the PXE menu (Lab 14) |
+| `KERNEL` / `FDT` / `APPEND` | Kernel, DTB and kernel command line | `../Image`, `../dtb/ti/k3-am67a-beagley-ai.dtb`, `root=/dev/mmcblk1p2 ...`; `beagley/Image` relative to the TFTP root in the PXE menu (Lab 14) |
+| `FDTOVERLAYS` | Space-separated `.dtbo` list applied to the DTB | commented out by default; enabled on the board; `tftp-nfs-i2c400` in the PXE menu (Lab 14) |
 | `root=/dev/nfs`, `nfsroot=`, `ip=` | Kernel command line for an NFS root: server and path, static IP (`<client>:<server>:<gw>:<mask>:<host>:<dev>:off`) | `APPEND` of the `nfs` label; the `<server>` field is empty because `systemd-network-generator` reads it as `<peer>` (Lab 13) |
 
 ---
