@@ -77,7 +77,9 @@ documentation or the "Known issues" list up to date.
 ## Commands
 
 The `Makefile` in the repository root wraps the common ones: `make distro` (full image), `make kernel`
-(`bitbake linux-bb.org`), `make run-container` (interactive kas shell), `make deploy` / `make undeploy`.
+(`bitbake linux-bb.org`), `make runcon` (interactive kas shell), `make deploy` / `make undeploy`,
+`make sd SD=sdX` (write the image to an SD card, then power the card off; it uses `sudo` and erases the
+card, so leave running it to the user).
 
 ```sh
 kas-container build kas-project.yml                              # full image

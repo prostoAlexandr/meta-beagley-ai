@@ -13,7 +13,7 @@ modules, custom kernel config fragments and a custom recipe.
 |---|---|
 | `kas-project.yml` | kas configuration: machine, distro, target and the list of dependency layers |
 | `kas-project.lock.yml` | pinned commits of the dependencies (reproducible builds) |
-| `Makefile` | host shortcuts: `make kernel`, `make distro`, `make run-container` (kas-container), `make deploy` / `make undeploy` (TFTP bind mount and `/nfs` rootfs for a network boot) |
+| `Makefile` | host shortcuts: `make kernel`, `make distro`, `make runcon` (kas-container shell), `make deploy` / `make undeploy` (TFTP bind mount and `/nfs` rootfs for a network boot), `make sd SD=sdX` (write the image to an SD card and power the card off) |
 | `conf/layer.conf` | registers the `meta-beagley-ai` layer, priority 6, compatible with `scarthgap` |
 | `conf/machine/beagley-custom.conf` | `beagley-custom` machine on top of `beagley-ai` from `meta-beagle` |
 | `conf/machine/beagley-custom-k3r5.conf` | companion machine for the R5F core (required by the `k3r5` multiconfig) |
@@ -182,6 +182,14 @@ Intermediate build trees: `build/tmp` (A53) and `build/tmp-k3r5` (R5).
 ### Flashing an SD card
 
 Double-check the target device with `lsblk` first!
+
+```sh
+make sd SD=sdX
+```
+
+`make sd` refuses a device that is not a removable, USB or MMC disk, shows the card and asks before
+erasing it, unmounts its partitions, writes the image with `bmaptool` and powers the card off.
+The manual equivalent:
 
 ```sh
 cd build/deploy-ti/images/beagley-custom

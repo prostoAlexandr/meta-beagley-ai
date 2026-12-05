@@ -8,13 +8,14 @@ KAS       := kas-container
 KAS_FILE  := $(REPO)/kas-project.yml
 DEPLOY    := $(REPO)/build/deploy-ti/images/beagley-custom
 ROOTFS    := $(DEPLOY)/beagley-ai-image-beagley-custom.rootfs.tar.xz
+WIC       := $(DEPLOY)/beagley-ai-image-beagley-custom.rootfs.wic
 
 TFTP_DIR  ?= /srv/tftp/beagley
 NFS_DIR   := $(REPO)/nfs
 NFS_LINK  ?= /nfs
 
 .DEFAULT_GOAL := help
-.PHONY: help kernel distro runcon deploy deploy-tftp deploy-nfs nfs-link undeploy
+.PHONY: help kernel distro runcon deploy deploy-tftp deploy-nfs nfs-link undeploy sd
 
 help:
 	@echo "make kernel         rebuild only the kernel (linux-bb.org) in kas-container"
@@ -23,6 +24,7 @@ help:
 	@echo "make deploy         serve the build to the board: TFTP (kernel, DTBs) + /nfs (rootfs)"
 	@echo "                    board must be powered off"
 	@echo "make undeploy       unmount the TFTP directory"
+	@echo "make sd SD=sdX      write the image to the SD card /dev/sdX, then power the card off"
 
 # Kernel only: Image, DTBs and overlays in $(DEPLOY). Enough for a new
 # built-in driver or kernel option; a change to modules also needs `make distro`
@@ -91,4 +93,36 @@ undeploy:
 		sudo umount "$(TFTP_DIR)" && echo "Unmounted $(TFTP_DIR)"; \
 	else \
 		echo "$(TFTP_DIR) is not mounted"; \
+	fi
+
+# Write the current wic image to an SD card and power the card off, ready to be
+# removed. SD is the card's whole disk from `lsblk` (sdb or /dev/sdb, not a
+# partition). Refuses anything that is not a removable, USB or MMC disk or that
+# holds the host root filesystem, and asks before erasing. bmaptool writes only
+# the mapped blocks and verifies them against the .bmap checksums.
+sd:
+	@test -n "$(SD)" || { echo "Usage: make sd SD=sdX (the card's disk, see lsblk)"; exit 1; }
+	@test -f "$(WIC)" && test -f "$(WIC).bmap" || { echo "No $(WIC): run 'make distro' first"; exit 1; }
+	@set -e; dev="/dev/$(notdir $(SD))"; \
+	test -b "$$dev" || { echo "$$dev is not a block device"; exit 1; }; \
+	read -r type removable hotplug tran <<< "$$(lsblk -dnro TYPE,RM,HOTPLUG,TRAN "$$dev")"; \
+	[ "$$type" = disk ] || { echo "$$dev is a $$type, not a whole disk"; exit 1; }; \
+	[ "$$removable" = 1 ] || [ "$$hotplug" = 1 ] || [ "$$tran" = usb ] || [ "$$tran" = mmc ] || \
+		{ echo "$$dev is not a removable, USB or MMC disk: refusing"; exit 1; }; \
+	if lsblk -lnpo NAME "$$dev" | grep -qxF "$$(findmnt -nro SOURCE /)"; then \
+		echo "$$dev holds the host root filesystem: refusing"; exit 1; \
+	fi; \
+	lsblk -po NAME,SIZE,MODEL,FSTYPE,LABEL,MOUNTPOINTS "$$dev"; \
+	echo "Image: $$(readlink -f "$(WIC)")"; \
+	read -r -p "Erase $$dev and write the image? [y/N] " ans; \
+	[ "$$ans" = y ] || { echo "Skipped"; exit 1; }; \
+	for p in $$(lsblk -lnpo NAME "$$dev"); do \
+		if findmnt -n -S "$$p" >/dev/null; then sudo umount -A "$$p" && echo "Unmounted $$p"; fi; \
+	done; \
+	sudo bmaptool copy --bmap "$(WIC).bmap" "$(WIC)" "$$dev"; \
+	sync; \
+	if udisksctl power-off -b "$$dev"; then \
+		echo "$$dev is powered off: remove the card"; \
+	else \
+		echo "Could not power off $$dev: run 'sudo eject $$dev' or just remove the card"; \
 	fi
