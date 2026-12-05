@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MIT
+/*
+ * LCD1602 display behind a PCF8574 I2C expander at 0x27 on the 40-pin header
+ * I2C (mcu_i2c0, pins 3/5). Label reference (&mcu_i2c0): resolved through
+ * __fixups__ and the __symbols__ of the base DTB.
+ */
+
+/dts-v1/;
+/plugin/;
+
+&{/chosen} {
+	overlays {
+		k3-am67a-beagley-ai-lcd1602.layer = __TIMESTAMP__;
+	};
+};
+
+&mcu_i2c0 {
+	/* Repeat the controller's cells: dtc cannot see the base DTB */
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	lcd1602: lcd1602@27 {
+		compatible = "custom,lcd1602-marquee";
+		reg = <0x27>;
+	};
+};

@@ -53,6 +53,7 @@ documentation or the "Known issues" list up to date.
 | Image (kas target) | `beagley-ai-image` (based on core-image-minimal) |
 | Kernel | `linux-bb.org` (bbappend `linux-bb.org_%.bbappend`, fragments `enable-extra-options.cfg` and `disable-unused.cfg` via `KERNEL_CONFIG_FRAGMENTS`) |
 | Bootloader | U-Boot `bb.org` + extlinux on the FAT partition (`extlinux-conf`), SD layout `sdimage-2part.wks` |
+| DT overlays | ours: `beagley-overlays` (`inherit devicetree`), FAT `dtb/beagley-overlays/`; kernel overlays: FAT `dtb/overlays/` (`BEAGLEY_KERNEL_OVERLAYS` in the machine); base DTB: FAT `dtb/ti/` |
 
 ## Boot constraints (verified on hardware)
 
@@ -60,7 +61,7 @@ documentation or the "Known issues" list up to date.
   to the ext4 rootfs the board stays completely silent on UART (no R5 SPL banner).
 - U-Boot bootstd (`bootflow scan`, `boot/bootdev-uclass.c`) scans only active partitions if any exist; the
   non-active rootfs shows up as state `media`, `err=-22` in `bootflow scan -lae`.
-- Therefore `extlinux.conf`, `Image` and the DTBs must be on the FAT partition (via `IMAGE_BOOT_FILES`).
+- Therefore `extlinux.conf`, `Image`, the DTBs and the overlays must be on the FAT partition (via `IMAGE_BOOT_FILES`).
   Do not propose putting `extlinux.conf` in the rootfs `/boot` or moving the active flag.
 - Keep the `safe` label in `extlinux.conf`: a failed `fdt_overlay_apply()` may leave the base DTB modified,
   and an overlay that applies cleanly can still break the console or the SD card in Linux.
@@ -77,7 +78,8 @@ documentation or the "Known issues" list up to date.
 ## Commands
 
 The `Makefile` in the repository root wraps the common ones: `make distro` (full image), `make kernel`
-(`bitbake linux-bb.org`), `make runcon` (interactive kas shell), `make deploy` / `make undeploy`,
+(`bitbake linux-bb.org`), `make bb CMD="<bitbake arguments>"` (one bitbake command; quotes and pipes in
+`CMD` reach the container shell, e.g. `make bb CMD="-e <recipe> | grep ^VAR="`), `make runcon` (interactive kas shell), `make deploy` / `make undeploy`,
 `make sd SD=sdX` (write the image to an SD card, then power the card off; it uses `sudo` and erases the
 card, so leave running it to the user).
 
@@ -133,7 +135,7 @@ and propose removing them once fixed.
 
 Current known issues (details in `labs/planned_labs.md`):
 
-- **Kernel and DTBs exist in two copies** (FAT partition and rootfs `/boot`). Deferred to the system update lab.
+- **Kernel, DTBs and kernel overlays exist in two copies** (FAT partition and rootfs `/boot`). Deferred to the system update lab.
 
 ## Lab workflow
 

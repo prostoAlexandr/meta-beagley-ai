@@ -20,6 +20,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `VAR:<override>` | Value used only when the override is active (machine, distro, arch, `pn-<recipe>`); for per-package variables the override is the package name | `PREFERRED_PROVIDER_virtual/kernel:beagley-ai` (Lab 2); `files/beagley-custom/` lookup (see `FILESOVERRIDES`); `FILES:${PN}`, `SYSTEMD_SERVICE:${PN}` (Lab 13) |
 | `VAR[flag]` | A flag of a variable or task | `SRC_URI[sha256sum]`, `do_image_wic[depends]` |
 | `${VAR}` | Expand another variable | everywhere |
+| `${@ <python> }` | Inline Python expression, evaluated when the variable is expanded; `d.getVar()` reads other variables | `BEAGLEY_KERNEL_OVERLAYS` builds the kernel overlay list from `KERNEL_DEVICETREE` (Lab 15) |
 | `require` / `include` | Include another `.conf`/`.inc`/`.bb`; `require` fails if the file is missing | `require conf/machine/beagley-ai.conf`, `require conf/distro/poky.conf`, `require recipes-core/images/core-image-minimal.bb` |
 | `inherit` | Use a class (`.bbclass`) | `inherit deploy` in `extlinux-conf`, `inherit systemd` in `usb-gadget-network` (Lab 13) |
 
@@ -48,6 +49,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 |---|---|---|
 | `MACHINE` | Target board; selects `conf/machine/${MACHINE}.conf` | `beagley-ai` (Labs 1–5), `beagley-custom` since Lab 6 (`machine:` in kas) |
 | `DISTRO` | Distribution; selects `conf/distro/${DISTRO}.conf` | `poky` (Labs 1–8), `beagley-distro` since Lab 9 (`distro:` in kas) |
+| `TZ` | Time zone of the build tasks; `bitbake.conf` exports `UTC` | why `__TIMESTAMP__` markers in our overlays show UTC (Lab 15) |
 | `TOPDIR` | The build directory | `${TOPDIR}/../meta` paths in `bblayers.conf` (Lab 1) |
 | `INHERIT` | Classes applied globally | `rm_work` (Lab 1, saves disk), `buildhistory` (planned) |
 | `EXTRA_IMAGE_FEATURES` | Image features added from `local.conf` for every image | `debug-tweaks` in Lab 1 |
@@ -63,10 +65,11 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `MACHINE_FEATURES` | Hardware features of the board; recipes and packagegroups react to them | `:append = " usbhost vfat serial"`; `:remove = "efi"` drops GRUB and switches the WKS (Lab 10) |
 | `PREFERRED_PROVIDER_virtual/kernel` | Recipe that provides the kernel | `linux-bb.org` (BeagleBoard.org kernel 6.12) |
 | `IMAGE_FSTYPES` | Output image formats | `+= "tar.xz wic"`: `tar.xz` for NFS, `wic` for the SD card (meta-ti adds `wic.xz wic.bmap`) |
-| `IMAGE_BOOT_FILES` | Files copied from `DEPLOY_DIR_IMAGE` to the FAT boot partition; `src;dst` renames | `:append` adds `Image`, the DTB to `dtb/ti/` and `extlinux.conf` to `extlinux/` (Lab 10), `uEnv.txt` to the root (Lab 14) |
+| `IMAGE_BOOT_FILES` | Files copied from `DEPLOY_DIR_IMAGE` to the FAT boot partition; `src;dst` renames; with a `*` in `src`, `dst` is a directory | `:append` adds `Image`, the DTB to `dtb/ti/` and `extlinux.conf` to `extlinux/` (Lab 10), `uEnv.txt` to the root (Lab 14), the kernel overlays to `dtb/overlays/` and `devicetree/*.dtbo;dtb/beagley-overlays` (Lab 15) |
+| `BEAGLEY_KERNEL_OVERLAYS` | Our own variable: `<name>.dtbo;dtb/overlays/<name>.dtbo` for every `.dtbo` in `KERNEL_DEVICETREE` | added to `IMAGE_BOOT_FILES`; a `*.dtbo` glob would also take the two versioned symlinks of each file (Lab 15) |
 | `WKS_FILE` | wic kickstart file that describes the SD card partitions | not set by us; `k3.inc` picks `sdimage-2part.wks` because `efi` is removed |
 | `EFI_PROVIDER` | EFI bootloader used when `efi` is in `MACHINE_FEATURES` | `grub-efi` from `k3.inc`; no longer used since Lab 10 |
-| `KERNEL_DEVICETREE` | DTBs and DTBOs built with the kernel | from `beagley-ai.conf`: `k3-am67a-beagley-ai.dtb` and its overlays |
+| `KERNEL_DEVICETREE` | DTBs and DTBOs built with the kernel; only these are built and deployed | from `beagley-ai.conf`: `k3-am67a-beagley-ai.dtb` and 40 overlays, a fixed list for bb_org-6_12; source of `BEAGLEY_KERNEL_OVERLAYS` (Lab 15) |
 | `MACHINE_ESSENTIAL_EXTRA_RDEPENDS` | Packages every image of the machine must contain | `kernel-image-image` (`k3.inc`) and `kernel-devicetree` (`ti-soc.inc`): the second copy of kernel and DTBs in `/boot` |
 | `MACHINE_ARCH` | Package architecture specific to this machine (`beagley_custom`) | `PACKAGE_ARCH` of `extlinux-conf` |
 | `TI_COMMON_DEPLOY` | meta-ti common deploy directory for the A53 and R5 builds | why everything lands in `build/deploy-ti/` |
@@ -107,6 +110,8 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `LICENSE` | SPDX license identifier | `GPL-2.0-only` (nInvaders), `MIT` (image, `extlinux-conf`, `usb-gadget-network`) |
 | `LIC_FILES_CHKSUM` | File with the license text and its MD5; detects license changes | `nInvaders.c;md5=...`; `${COMMON_LICENSE_DIR}/MIT` for our own files |
 | `COMMON_LICENSE_DIR` | Directory with the standard license texts in Poky | MIT license checksum in `extlinux-conf` and `usb-gadget-network` |
+| `COMPATIBLE_MACHINE` | Regex of machines the recipe may be built for; others skip it | `beagley-custom` in `beagley-overlays`: `devicetree.bbclass` defaults to `"^$"`, no machine (Lab 15) |
+| `PROVIDES` | Extra names the recipe can be requested by | `devicetree.bbclass` adds `virtual/dtb` to `beagley-overlays` (Lab 15) |
 
 ---
 
@@ -129,7 +134,8 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | Variable | What it is for | How we use it |
 |---|---|---|
 | `WORKDIR` | Work directory of a recipe in `tmp/work/` | where `file://` sources are unpacked; source of `extlinux.conf` in `do_deploy`; kernel fragments as `${WORKDIR}/*.cfg` in `KERNEL_CONFIG_FRAGMENTS` |
-| `S` | Unpacked source directory | `${WORKDIR}` for `extlinux-conf` and `usb-gadget-network`; `ninvaders-0.1.1/` for nInvaders |
+| `S` | Unpacked source directory | `${WORKDIR}` for `extlinux-conf`, `usb-gadget-network` and `beagley-overlays` (set by `devicetree.bbclass`); `ninvaders-0.1.1/` for nInvaders |
+| `RECIPE_SYSROOT_NATIVE` | Sysroot with the host (`-native`) tools of a recipe | the `wic-tools` one is passed to `wic ls -n` / `wic cp -n` (Lab 15) |
 | `B` | Build directory (objects) | kernel `.config` in `build/` (Lab 5); `${WORKDIR}/${BPN}-${PV}` while the kernel is in the devtool workspace (Lab 12) |
 | `EXTERNALSRC` | `externalsrc.bbclass`: build the recipe from a local source tree instead of fetching | set by `devtool modify` in `workspace/appends/linux-bb.org_%.bbappend` to `workspace/sources/linux-bb.org` (Lab 12) |
 | `D` | Install destination, packaged afterwards (`image/` in `WORKDIR`) | `${D}${bindir}` in nInvaders and `usb-gadget-network` `do_install` |
@@ -165,7 +171,8 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `SYSTEMD_AUTO_ENABLE` | `enable` (default) or `disable`: whether `systemctl enable` runs for the units at `do_rootfs` | `enable`: creates the symlink in `usb-gadget.target.wants/` from `WantedBy=` |
 | `do_rootfs` | Image task that installs the packages into the rootfs and runs their offline post-install steps | `systemctl enable` of our unit runs here; `bitbake <recipe>` alone does not update the rootfs tarball (Lab 13) |
 | `addtask` | Add a task to the task graph | `addtask deploy after do_compile before do_build` |
-| `do_image_wic[depends]` | Extra dependency of the wic image task | `+= "extlinux-conf:do_deploy"` because `extlinux-conf` is not an image package |
+| `do_image_wic[depends]` | Extra dependency of the wic image task | `+= "extlinux-conf:do_deploy beagley-overlays:do_deploy"`: neither is an image package; without it the recipe is not built and the `IMAGE_BOOT_FILES` glob silently matches nothing (Lab 15) |
+| `inherit devicetree` | `devicetree.bbclass`: preprocess `.dts`/`.dtso` with `cpp`, compile with `dtc`, deploy to `${DEPLOY_DIR_IMAGE}/devicetree/` | `beagley-overlays` (Lab 15) |
 | `do_configure` (kernel) | Creates the kernel `.config` | for `linux-bb.org` the meta-ti version in `setup-defconfig.inc`: defconfig + `merge_config.sh -m`; `bitbake -c configure [-f] virtual/kernel` checks fragments in seconds (Lab 11) |
 | `do_menuconfig` / `do_diffconfig` | Interactive Kconfig menu / write the changes since `menuconfig` to `${WORKDIR}/fragment.cfg` (`cml1.bbclass`) | needs a tmux shell in the container; source of exact option names for a fragment (Lab 11) |
 
@@ -190,6 +197,25 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `CONFIG_USB_DWC3_DUAL_ROLE`, `CONFIG_USB_ROLE_SWITCH` | DWC3 host and device support, USB role switch class | from `bb.org_defconfig`; with `usb-role-switch` in the DTS the USB-C port starts in the `device` role (Lab 13) |
 | `CONFIG_ROOT_NFS`, `CONFIG_IP_PNP` | Root filesystem over NFS, kernel IP configuration | built in; needed for NFS root (Lab 2, the `nfs` label of Lab 13) |
 | `CONFIG_VFAT_FS` | FAT filesystem | built in; mounts `/boot/firmware` (Lab 10) |
+
+---
+
+## Device Tree overlays (Lab 15)
+
+| Name | What it is for | How we use it |
+|---|---|---|
+| `KERNEL_INCLUDE` | `devicetree.bbclass`: kernel include paths for `cpp` and `dtc` (`#include <dt-bindings/...>`); non-empty adds a dependency on `virtual/kernel:do_configure` | default in `beagley-overlays`; why its first build re-ran the kernel unpack and configure |
+| `DTC_FLAGS` / `DTC_OFLAGS` | `devicetree.bbclass` flags of `dtc`: common / overlays only (`DTC_BFLAGS` for full DTBs) | defaults: `-R 8 -b 0` and `-p 0 -@ -H epapr` |
+| `DT_FILES` | `devicetree.bbclass`: which sources to build; empty = every `.dts` and every `/plugin/` file in `DT_FILES_PATH` (`${S}`) | not set: both `.dtso` are built |
+| `/plugin/;` | Marks a DT source as an overlay; `dtc` generates `__fixups__` | both overlays; `devicetree.bbclass` detects overlays by this line |
+| `&label { }` / `&{/path} { }` | Short overlay syntax: a fragment with `target` + `__fixups__` / with `target-path` | `&mcu_i2c0` (LCD1602), `&{/leds}`, `&{/chosen}` |
+| `__symbols__` | Label → path table, generated by `dtc -@` | resolves `&mcu_i2c0`; the overlay's own label `lcd1602` is added to it at apply time |
+| `__fixups__` | Where to write the phandle of each external label (`<node>:<property>:<offset>`) | `mcu_i2c0 = "/fragment@1:target:0"` |
+| `/chosen/overlays` + `__TIMESTAMP__` | BeagleBoard.org convention: each overlay adds a property named after itself, valued with the source file mtime (`cpp` macro) | markers `k3-am67a-beagley-ai-*.layer`, seen in `/proc/device-tree/chosen/overlays/` |
+| `linux,default-trigger` | Initial trigger of an LED | `mmc1` for `led-0` (`PWR`), `activity` for `led-1` (`ACT`) |
+| `label` / `function` / `color` (LEDs) | Name of an LED in `/sys/class/leds/`: `label` wins, else `<color>:<function>` | `PWR` / `ACT` from `k3-am67a-beagley-ai-pinmux.dtsi` |
+| `#address-cells` / `#size-cells` | Cells of the children's `reg`; `dtc` cannot see the parent of an overlay node and assumes 2 / 1 | repeated as `1` / `0` under `&mcu_i2c0` |
+| `status` | `"okay"` (default when absent) / `"disabled"` | not set on the new `lcd1602@27` node |
 
 ---
 
@@ -236,7 +262,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `TIMEOUT` / `DEFAULT` | Menu timeout (tenths of a second) / default label | `30` / `beagley`; PXE menu `50` / `tftp-nfs` (Lab 14) |
 | `LABEL` / `MENU LABEL` | Boot entry and its menu text | `beagley`, `safe`, `nfs` (Lab 13); `tftp-nfs`, `tftp-nfs-i2c400` in the PXE menu (Lab 14) |
 | `KERNEL` / `FDT` / `APPEND` | Kernel, DTB and kernel command line | `../Image`, `../dtb/ti/k3-am67a-beagley-ai.dtb`, `root=/dev/mmcblk1p2 ...`; `beagley/Image` relative to the TFTP root in the PXE menu (Lab 14) |
-| `FDTOVERLAYS` | Space-separated `.dtbo` list applied to the DTB | commented out by default; enabled on the board; `tftp-nfs-i2c400` in the PXE menu (Lab 14) |
+| `FDTOVERLAYS` | Space-separated `.dtbo` list applied to the DTB | `tftp-nfs-i2c400` in the PXE menu (Lab 14); label `beagley`: our two overlays from `../dtb/beagley-overlays/`, kernel overlays from `../dtb/overlays/` (Lab 15) |
 | `root=/dev/nfs`, `nfsroot=`, `ip=` | Kernel command line for an NFS root: server and path, static IP (`<client>:<server>:<gw>:<mask>:<host>:<dev>:off`) | `APPEND` of the `nfs` label; the `<server>` field is empty because `systemd-network-generator` reads it as `<peer>` (Lab 13) |
 
 ---

@@ -15,10 +15,11 @@ NFS_DIR   := $(REPO)/nfs
 NFS_LINK  ?= /nfs
 
 .DEFAULT_GOAL := help
-.PHONY: help kernel distro runcon deploy deploy-tftp deploy-nfs nfs-link undeploy sd
+.PHONY: help kernel bb distro runcon deploy deploy-tftp deploy-nfs nfs-link undeploy sd
 
 help:
 	@echo "make kernel         rebuild only the kernel (linux-bb.org) in kas-container"
+	@echo "make bb CMD=\"...\"   one bitbake command in kas-container, e.g. CMD=\"-c cleansstate <recipe>\""
 	@echo "make distro         full build of the image (kas-container build)"
 	@echo "make runcon         interactive shell in kas-container (bitbake, devtool, ...)"
 	@echo "make deploy         serve the build to the board: TFTP (kernel, DTBs) + /nfs (rootfs)"
@@ -31,6 +32,15 @@ help:
 # and `make deploy`, because the modules live in the rootfs.
 kernel:
 	$(KAS) shell $(KAS_FILE) -c "bitbake linux-bb.org"
+
+# One BitBake command in kas-container: make bb CMD="<bitbake arguments>".
+# BitBake options (-c, -e, -k) cannot be passed as make arguments, make takes
+# them as its own. CMD reaches the recipe through the environment ($$CMD, not
+# $(CMD)), so quotes and pipes in it get to the container shell unchanged:
+#   make bb CMD="-e <recipe> | grep ^VAR="
+bb:
+	@test -n "$$CMD" || { echo 'Usage: make bb CMD="<recipe>" (or "-c <task> <recipe>", "-e <recipe> | grep ^VAR=")'; exit 1; }
+	$(KAS) shell $(KAS_FILE) -c "bitbake $$CMD"
 
 # Full image: rootfs tarball for /nfs, wic for the SD card, bootloaders.
 distro:
@@ -49,7 +59,7 @@ runcon:
 #
 # Then boot the board over the network. In the U-Boot console (stop autoboot
 # with SPACE first):
-#   run envboot netboot    # import uEnv.txt from the SD card FAT partition;
+#   run envboot; run netboot    # import uEnv.txt from the SD card FAT partition;
 # pxe get && pxe boot: menu, kernel and DTB over TFTP, rootfs over NFS
 deploy: deploy-tftp deploy-nfs
 

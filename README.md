@@ -13,11 +13,12 @@ modules, custom kernel config fragments and a custom recipe.
 |---|---|
 | `kas-project.yml` | kas configuration: machine, distro, target and the list of dependency layers |
 | `kas-project.lock.yml` | pinned commits of the dependencies (reproducible builds) |
-| `Makefile` | host shortcuts: `make kernel`, `make distro`, `make runcon` (kas-container shell), `make deploy` / `make undeploy` (TFTP bind mount and `/nfs` rootfs for a network boot), `make sd SD=sdX` (write the image to an SD card and power the card off) |
+| `Makefile` | host shortcuts: `make kernel`, `make bb CMD="..."` (one bitbake command in kas-container), `make distro`, `make runcon` (kas-container shell), `make deploy` / `make undeploy` (TFTP bind mount and `/nfs` rootfs for a network boot), `make sd SD=sdX` (write the image to an SD card and power the card off) |
 | `conf/layer.conf` | registers the `meta-beagley-ai` layer, priority 6, compatible with `scarthgap` |
 | `conf/machine/beagley-custom.conf` | `beagley-custom` machine on top of `beagley-ai` from `meta-beagle` |
 | `conf/machine/beagley-custom-k3r5.conf` | companion machine for the R5F core (required by the `k3r5` multiconfig) |
 | `conf/distro/beagley-distro.conf` | `beagley-distro` distribution based on Poky with systemd |
+| `recipes-bsp/beagley-overlays/` | our Device Tree overlays (`inherit devicetree`): LEDs show SD card and CPU activity, LCD1602 on the header I2C; deployed to `dtb/beagley-overlays/` on the FAT partition |
 | `recipes-bsp/extlinux-conf/` | deploy-only recipe with the U-Boot `extlinux.conf` (boot menu, kernel, DTB, overlays) |
 | `recipes-core/base-files/` | `bbappend` for `base-files`: distro `motd` banner and machine-specific `fstab` |
 | `recipes-core/images/beagley-ai-image.bb` | `beagley-ai-image` image based on `core-image-minimal` |
@@ -43,9 +44,13 @@ modules, custom kernel config fragments and a custom recipe.
 - `MACHINE_FEATURES:remove = "efi"` — drops GRUB EFI. Without `efi`, meta-ti's `k3.inc` selects
   the `sdimage-2part.wks` SD card layout, and `packagegroup-core-boot` no longer installs `grub-efi`.
 - `IMAGE_BOOT_FILES:append` — besides the bootloaders, puts `Image`,
-  `dtb/ti/k3-am67a-beagley-ai.dtb` and `extlinux/extlinux.conf` on the FAT boot partition.
-- `do_image_wic[depends] += "extlinux-conf:do_deploy"` — `extlinux.conf` is not a package, so the
-  wic image depends on its deploy task explicitly.
+  `dtb/ti/k3-am67a-beagley-ai.dtb`, the kernel overlays (`dtb/overlays/`), our overlays
+  (`dtb/beagley-overlays/`), `extlinux/extlinux.conf` and `uEnv.txt` on the FAT boot partition.
+- `BEAGLEY_KERNEL_OVERLAYS` — `<name>.dtbo;dtb/overlays/<name>.dtbo` for every overlay in
+  `KERNEL_DEVICETREE`, built with inline Python; a `*.dtbo` glob would also copy the two versioned
+  symlinks of each file in the deploy directory.
+- `do_image_wic[depends] += "extlinux-conf:do_deploy beagley-overlays:do_deploy"` — neither is an
+  image package, so the wic image depends on their deploy tasks explicitly.
 
 **Why `beagley-custom-k3r5.conf` exists:** K3 platforms in meta-ti are built with the `k3r5`
 multiconfig (R5 SPL / `tiboot3.bin`). The multiconfig derives the machine name as
@@ -58,7 +63,7 @@ The SD card has two MBR partitions (`sdimage-2part.wks` from meta-ti):
 
 | Partition | Content |
 |---|---|
-| `mmcblk1p1`, FAT, `boot`, **active** | `tiboot3.bin`, `tispl.bin`, `u-boot.img`, `Image`, `dtb/ti/*.dtb(o)`, `extlinux/extlinux.conf` |
+| `mmcblk1p1`, FAT, `boot`, **active** | `tiboot3.bin`, `tispl.bin`, `u-boot.img`, `Image`, `dtb/ti/*.dtb` (base DTB), `dtb/overlays/*.dtbo` (kernel overlays), `dtb/beagley-overlays/*.dtbo` (our overlays), `extlinux/extlinux.conf`, `uEnv.txt` |
 | `mmcblk1p2`, ext4, `root` | root filesystem |
 
 Boot sequence: ROM → `tiboot3.bin` (R5 SPL) → `tispl.bin` (A53 SPL, TF-A, OP-TEE) → `u-boot.img` →
@@ -68,19 +73,23 @@ Boot sequence: ROM → `tiboot3.bin` (R5 SPL) → `tispl.bin` (A53 SPL, TF-A, OP
 - U-Boot bootstd scans only active partitions when one exists. This is why `extlinux.conf`, the kernel
   and the DTBs live on the FAT partition, not in the rootfs `/boot`.
 - `extlinux.conf` (from `recipes-bsp/extlinux-conf/files/`) shows a boot menu with a 3 s timeout:
-  - `beagley` (default) — base DTB plus the overlays listed in `FDTOVERLAYS`;
+  - `beagley` (default) — base DTB plus the overlays listed in `FDTOVERLAYS`: our
+    `k3-am67a-beagley-ai-leds-monitor.dtbo` and `k3-am67a-beagley-ai-lcd1602.dtbo`;
   - `safe` — base DTB only; a fallback for an overlay or a config edit that breaks boot.
   Paths in the file are relative to `/extlinux/`.
 - The machine-specific `fstab` (`recipes-core/base-files/files/beagley-custom/fstab`) mounts the FAT
   partition at `/boot/firmware`. This allows editing `extlinux.conf` on the board.
 
-Enabling an overlay on the board (the full set of overlays is installed in the rootfs `/boot/dtb/ti/`):
+Enabling a kernel overlay on the board (all overlays of `KERNEL_DEVICETREE` are on the FAT partition):
 
 ```sh
-cp /boot/dtb/ti/k3-am67a-beagley-ai-spidev0.dtbo /boot/firmware/dtb/ti/
-vi /boot/firmware/extlinux/extlinux.conf    # FDTOVERLAYS ../dtb/ti/k3-am67a-beagley-ai-spidev0.dtbo
+ls /boot/firmware/dtb/overlays/
+vi /boot/firmware/extlinux/extlinux.conf    # append ../dtb/overlays/k3-am67a-beagley-ai-spidev0.dtbo to FDTOVERLAYS
 sync && reboot
 ```
+
+Each overlay adds a property to `/chosen/overlays`, so `ls /proc/device-tree/chosen/overlays/` shows
+which overlays were applied.
 
 Changes made on the board are lost when the SD card is reflashed. Copy the ones worth keeping into
 `recipes-bsp/extlinux-conf/files/extlinux.conf`.
@@ -173,6 +182,7 @@ beagley-ai-image-beagley-custom.rootfs.tar.xz    # rootfs for NFS
 beagley-ai-image-beagley-custom.rootfs.manifest  # list of installed packages
 tiboot3.bin, tispl.bin, u-boot.img               # bootloaders (R5 SPL, A53 SPL + TF-A/OP-TEE, U-Boot)
 Image, fitImage, *.dtb, *.dtbo                   # kernel and device trees
+devicetree/*.dtbo                                # overlays of this layer (beagley-overlays)
 extlinux.conf                                    # U-Boot boot menu (from extlinux-conf)
 modules-beagley-custom.tgz                       # kernel modules
 ```

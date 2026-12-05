@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: MIT
+/*
+ * BeagleY-AI LEDs: red led-0 shows SD card (mmc1) activity,
+ * green led-1 shows CPU activity instead of the heartbeat.
+ * Path reference (&{/leds}): no __fixups__, no labels needed in the base DTB.
+ */
+
+/dts-v1/;
+/plugin/;
+
+&{/chosen} {
+	overlays {
+		k3-am67a-beagley-ai-leds-monitor.layer = __TIMESTAMP__;
+	};
+};
+
+&{/leds} {
+	led-0 {
+		linux,default-trigger = "mmc1";
+	};
+
+	led-1 {
+		linux,default-trigger = "activity";
+	};
+};
