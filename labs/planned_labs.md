@@ -241,6 +241,38 @@ The kernel is also tied to our two config fragments (a renamed or removed option
 
 ---
 
+## Compressed kernel image: does it boot faster?
+
+**Goal:** find out whether a compressed kernel (`Image.gz`, `Image.lzo`, `Image.lz4`, `Image.lzma`) boots faster than the plain `Image` from the SD card and over TFTP, by measuring load and decompression time on the board, and keep the format that wins.
+
+**Background (checked 2026-12-05):**
+* **We boot an uncompressed kernel.** `KERNEL_IMAGETYPE = "Image"` (meta-ti `k3.inc`, with `KERNEL_IMAGETYPES = "Image fitImage"`): `Image` is 35 703 296 bytes (34.0 MiB) on the FAT partition and in the rootfs `/boot`. Only the `fitImage` (FIT lab) carries a gzip kernel.
+* **An arm64 kernel cannot decompress itself** (unlike `zImage` on 32-bit ARM or `bzImage` on x86): the bootloader does it. U-Boot `booti` (`cmd/booti.c`) detects the format by its magic, decompresses from `kernel_addr_r` (`0x82000000`) to `kernel_comp_addr_r` and `memmove`s the result back. `beagley-ai.env` already sets `kernel_comp_addr_r=0x85000000` and `kernel_comp_size=0x20000000`: room for 48 MiB of decompressed kernel before `fdt_addr_r` (`0x88000000`). extlinux and PXE (`pxe_utils.c`) boot through `booti`, so `KERNEL ../Image.gz` should work as is.
+* **U-Boot decompressors:** `CONFIG_GZIP`, `CONFIG_LZ4`, `CONFIG_LZMA`, `CONFIG_LZO` are enabled, `CONFIG_ZSTD` is not (and `xz` is not supported by `booti`).
+* **The kernel builds the formats itself:** `arch/arm64/boot/Makefile` has `Image.gz` (`gzip -n -9`), `Image.lz4`, `Image.lzma` (`lzma -9`), `Image.lzo` (`lzop -9`), `Image.zst`, `Image.bz2`, `Image.xz`. Yocto builds every name listed in `KERNEL_IMAGETYPES` with `make` and deploys it; `Image.lz4` needs `lz4-native` in the kernel `DEPENDS`.
+* **Sizes of our `Image` compressed on the host** (same options as the kernel): `Image.gz` 12 338 101 bytes (11.8 MiB, 35 %), `Image.lzo` 14 115 481 (13.5 MiB), `Image.lzma` 8 728 034 (8.3 MiB); `Image.lz4` not measured (no `lz4` on the host).
+* **Load speeds measured in Lab 14:** SD card `35703296 bytes read in 379 ms (89.8 MiB/s)`; TFTP raw ~9–12 MB/s (1468-byte blocks, `CONFIG_TFTP_WINDOWSIZE=1`), so `Image` alone is ~3–3.5 s.
+* **Expectation (to be checked, the decompression speed of U-Boot on the A53 is unknown):** from the SD card the card is faster than any decompression, so `Image` wins or ties (`gzip`: 0.13 s load + decompression; `lzma` is surely slower). Over TFTP a 3× smaller file saves ~2 s, so a fast decompressor (`lzo`, `lz4`, maybe `gzip`) should win clearly. A bigger `CONFIG_TFTP_WINDOWSIZE` is the competing fix for the network case.
+
+**Measuring tools:**
+* U-Boot `time <command>` (`CONFIG_CMD_TIME=y`): `time load mmc 1:1 ${kernel_addr_r} /Image.gz`, `time tftp ${kernel_addr_r} beagley/Image.gz`.
+* Decompression alone: `time unzip <src> <dst>` for gzip (`CONFIG_CMD_UNZIP=y`), `time lzmadec <src> <dst>` for lzma (`CONFIG_CMD_LZMADEC=y`); there is no command for lzo / lz4.
+* The whole `booti` (decompression + moving the kernel): timestamps of the UART lines on the host, from the `booti` command to `Starting kernel ...`. `minicom` is installed (timestamp option); `tio -t` or `grabserial` would give finer ones.
+* Optional: `CONFIG_BOOTSTAGE` + `CONFIG_CMD_BOOTSTAGE` (`bootstage report`) in our U-Boot config fragment (`recipes-bsp/u-boot/files/`); with `CONFIG_BOOTSTAGE_FDT` the timings land in the DT for Linux. Check whether `booti` decompression has its own bootstage mark.
+* End-to-end: kernel `[    0.000000]` timestamps and `systemd-analyze` show only the time after U-Boot; the comparison is about the U-Boot part.
+
+**Plan:**
+- Reference: `time load` / `time tftp` of `Image` (5 runs each), then the time from `booti` to `Starting kernel ...`.
+- Build the variants: `KERNEL_IMAGETYPES:append = " Image.gz Image.lzo Image.lz4 Image.lzma"` in our kernel bbappend (plus `DEPENDS += "lz4-native"`); check `build/deploy-ti/images/beagley-custom/` and the sizes.
+- From the SD card, by hand in the U-Boot console (as in Lab 14, Step 1): copy each variant to the FAT partition, `time load`, then `booti` and the UART timestamps. Separately `time unzip` / `time lzmadec` for the pure decompression speed (MiB/s on the A53).
+- The same over TFTP (`time tftp`, the files are already served from `beagley/`).
+- Table: format, size, load SD, load TFTP, decompression, total to `Starting kernel`. Check the CPU clock U-Boot runs at, it limits the decompression.
+- Decide: keep `Image`, or switch `IMAGE_BOOT_FILES` and `extlinux.conf` (and the PXE menu in `host-config/`) to the winner; the rootfs `/boot` copy follows `KERNEL_IMAGETYPE`. Optionally compare with a bigger `CONFIG_TFTP_WINDOWSIZE` for the network case.
+
+**Done when:** the table with measured times for every format from the SD card and over TFTP is in the lab, the U-Boot decompression speed of each format is known, and the image boots the chosen kernel format (or the lab explains why `Image` stays).
+
+---
+
 ## TI firmware and accelerators: C7x DSP / MMA (NPU), GPU, Wi-Fi
 
 **Goal:** find out why the hardware blocks that work in the TI Edge AI SDK image do not work in our firmware, and enable them in our image.
@@ -322,7 +354,7 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 
 | Stage | Topic | Done | Planned |
 |---|---|---|---|
-| 1 | Boot chain without Yocto: ROM, U-Boot, kernel, rootfs | Lab 1, Lab 10, Lab 14 | |
+| 1 | Boot chain without Yocto: ROM, U-Boot, kernel, rootfs | Lab 1, Lab 10, Lab 14 | Compressed kernel image |
 | 2 | Device Tree and overlays | Lab 10, Lab 15 | |
 | 3 | Yocto core concepts: task pipeline, packages vs deploy, sstate | Labs 2–4, Lab 10 | Build analysis |
 | 4 | Variables, overrides, layers | Labs 2, 4–6, 9 | Variables, overrides and layer priorities |

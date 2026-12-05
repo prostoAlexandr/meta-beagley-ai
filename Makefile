@@ -10,19 +10,22 @@ DEPLOY    := $(REPO)/build/deploy-ti/images/beagley-custom
 ROOTFS    := $(DEPLOY)/beagley-ai-image-beagley-custom.rootfs.tar.xz
 WIC       := $(DEPLOY)/beagley-ai-image-beagley-custom.rootfs.wic
 
-TFTP_DIR  ?= /srv/tftp/beagley
+TFTP_ROOT ?= /srv/tftp
+TFTP_DIR  ?= $(TFTP_ROOT)/beagley
+PXE_SRC   := $(REPO)/host-config/srv/tftp/pxelinux.cfg
+PXE_DIR   := $(TFTP_ROOT)/pxelinux.cfg
 NFS_DIR   := $(REPO)/nfs
 NFS_LINK  ?= /nfs
 
 .DEFAULT_GOAL := help
-.PHONY: help kernel bb distro runcon deploy deploy-tftp deploy-nfs nfs-link undeploy sd
+.PHONY: help kernel bb distro runcon deploy deploy-tftp pxe-menu deploy-nfs nfs-link undeploy sd
 
 help:
 	@echo "make kernel         rebuild only the kernel (linux-bb.org) in kas-container"
 	@echo "make bb CMD=\"...\"   one bitbake command in kas-container, e.g. CMD=\"-c cleansstate <recipe>\""
 	@echo "make distro         full build of the image (kas-container build)"
 	@echo "make runcon         interactive shell in kas-container (bitbake, devtool, ...)"
-	@echo "make deploy         serve the build to the board: TFTP (kernel, DTBs) + /nfs (rootfs)"
+	@echo "make deploy         serve the build to the board: TFTP (kernel, DTBs, PXE menu) + /nfs (rootfs)"
 	@echo "                    board must be powered off"
 	@echo "make undeploy       unmount the TFTP directory"
 	@echo "make sd SD=sdX      write the image to the SD card /dev/sdX, then power the card off"
@@ -52,7 +55,8 @@ runcon:
 
 # Serve the current build for a network boot:
 #   - TFTP: the deploy directory is bind-mounted read-only at $(TFTP_DIR), so
-#     every later rebuild is served at once (no copy, nothing stale);
+#     every later rebuild is served at once (no copy, nothing stale); the PXE
+#     menu from host-config/ is installed if missing (pxe-menu);
 #   - NFS: the rootfs tarball is unpacked into nfs/ in the repository (not
 #     tracked by git); $(NFS_LINK) is a symlink to it, created if missing.
 # The mount does not survive a host reboot: run `make deploy` again.
@@ -63,7 +67,7 @@ runcon:
 # pxe get && pxe boot: menu, kernel and DTB over TFTP, rootfs over NFS
 deploy: deploy-tftp deploy-nfs
 
-deploy-tftp:
+deploy-tftp: pxe-menu
 	@test -d "$(DEPLOY)" || { echo "No $(DEPLOY): run 'make distro' first"; exit 1; }
 	@if mountpoint -q "$(TFTP_DIR)"; then \
 		echo "$(TFTP_DIR) is already mounted"; \
@@ -72,6 +76,24 @@ deploy-tftp:
 		sudo mount --bind -o ro "$(DEPLOY)" "$(TFTP_DIR)" && \
 		echo "Mounted $(DEPLOY) at $(TFTP_DIR) (read-only)"; \
 	fi
+
+# PXE boot menu from host-config/ (tftpd --secure chroots into $(TFTP_ROOT), so
+# a symlink to the repository would not work: copy). Install the files that are
+# missing; never overwrite an existing menu, only report that it differs, so
+# that edits made on the host are not lost: copy them to host-config/ first.
+pxe-menu:
+	@sudo mkdir -p "$(PXE_DIR)"
+	@for src in "$(PXE_SRC)"/*; do \
+		dst="$(PXE_DIR)/$$(basename "$$src")"; \
+		if [ -L "$$src" ]; then \
+			if [ -e "$$dst" ] || [ -L "$$dst" ]; then :; \
+			else sudo ln -s "$$(readlink "$$src")" "$$dst" && echo "Created $$dst -> $$(readlink "$$src")"; fi; \
+		elif [ ! -e "$$dst" ]; then \
+			sudo install -m 0644 "$$src" "$$dst" && echo "Installed $$dst"; \
+		elif ! cmp -s "$$src" "$$dst"; then \
+			echo "$$dst differs from host-config (not replaced): diff $$src $$dst"; \
+		fi; \
+	done
 
 # Replacing the rootfs under a running board detaches its /proc, /sys, /dev and
 # /run (Lab 13), so refuse while an NFS client is connected and ask first.

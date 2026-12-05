@@ -29,7 +29,10 @@ documentation or the "Known issues" list up to date.
 
 ## Layout
 
-- Tracked by git: `conf/`, `recipes-*/`, `labs/`, `kas-project*.yml`, `Makefile`, `README.md`, `AGENTS.md`, `COPYING.MIT`.
+- Tracked by git: `conf/`, `recipes-*/`, `labs/`, `host-config/`, `kas-project*.yml`, `Makefile`, `README.md`, `AGENTS.md`, `COPYING.MIT`.
+- `host-config/` holds the development host files changed for the project (PXE menu, dnsmasq lease, NFS export,
+  SSH config), laid out as from the host root `/`; each file is an addition to the host file, see
+  `host-config/README.md`. When a lab changes a host file, propose updating its copy here. BitBake does not parse it.
 - `labs/` holds the user's lab write-ups (`labN_<name>.md`, in English), `planned_labs.md` (future labs and
   known issues) and `yocto_glossary.md` (the variables used in the layer and the labs, by category). It is
   documentation only; BitBake does not parse it. See "Lab workflow" below.
@@ -93,8 +96,9 @@ kas lock --update kas-project.yml                                 # refresh kas-
 
 Deploy for a network boot (rebuild the image first; `bitbake <recipe>` alone does not update the rootfs
 tarball): `make deploy` bind-mounts `build/deploy-ti/images/beagley-custom` read-only at `/srv/tftp/beagley`
-(kernel, DTBs and overlays over TFTP; the mount does not survive a host reboot) and unpacks the rootfs tarball
-into `/nfs`. On the board: stop autoboot, `run envboot`, `run netboot`. **Switch the board off before
+(kernel, DTBs and overlays over TFTP; the mount does not survive a host reboot), installs the PXE menu from
+`host-config/srv/tftp/pxelinux.cfg/` if it is missing (never overwrites it, reports a difference) and unpacks
+the rootfs tarball into `/nfs`. On the board: stop autoboot, `run envboot`, `run netboot`. **Switch the board off before
 replacing `/nfs`**: removing the directories under a running board detaches its `/proc`, `/sys`, `/dev` and
 `/run` mounts. `make deploy` refuses while an NFS client is connected and asks before replacing `/nfs`;
 it uses `sudo`, so leave running it to the user. The manual equivalent:
