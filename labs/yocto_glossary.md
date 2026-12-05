@@ -71,7 +71,10 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `EFI_PROVIDER` | EFI bootloader used when `efi` is in `MACHINE_FEATURES` | `grub-efi` from `k3.inc`; no longer used since Lab 10 |
 | `KERNEL_DEVICETREE` | DTBs and DTBOs built with the kernel; only these are built and deployed | from `beagley-ai.conf`: `k3-am67a-beagley-ai.dtb` and 40 overlays, a fixed list for bb_org-6_12; source of `BEAGLEY_KERNEL_OVERLAYS` (Lab 15) |
 | `MACHINE_ESSENTIAL_EXTRA_RDEPENDS` | Packages every image of the machine must contain | `kernel-image-image` (`k3.inc`) and `kernel-devicetree` (`ti-soc.inc`): the second copy of kernel and DTBs in `/boot` |
-| `MACHINE_ARCH` | Package architecture specific to this machine (`beagley_custom`) | `PACKAGE_ARCH` of `extlinux-conf` |
+| `MACHINE_ARCH` | Package architecture specific to this machine: `MACHINE` with `-` → `_` (`bitbake.conf:187`) | `beagley_custom`; `PACKAGE_ARCH` of `extlinux-conf` and of every kernel module, e.g. `lcd1602-marquee` (Lab 16) |
+| `DEFAULTTUNE` | CPU tune of the machine; selects `TUNE_PKGARCH` and the compiler flags | `aarch64` from meta-ti `k3.inc:6`: user space is built for generic ARMv8-A, so there is no `cortexa53` package directory (Lab 16) |
+| `TUNE_PKGARCH` | Package architecture of the tune; the default `PACKAGE_ARCH` (`??=` in `bitbake.conf:186`) | `aarch64`: `ninvaders`, `dropbear` in `build/tmp/work/aarch64-poky-linux/` (Lab 16) |
+| `PACKAGE_EXTRA_ARCHS` / `PACKAGE_ARCHS` | Architectures whose packages fit the machine, by rising priority: `all any noarch ${PACKAGE_EXTRA_ARCHS} ${MACHINE_ARCH}` | `all any noarch aarch64 beagley_custom`: the `build/tmp/deploy/rpm/` directories the rootfs is built from (Lab 16) |
 | `TI_COMMON_DEPLOY` | meta-ti common deploy directory for the A53 and R5 builds | why everything lands in `build/deploy-ti/` |
 | `${MACHINE}-k3r5` | Not a variable: the name the meta-ti `k3r5` multiconfig looks up | requires `conf/machine/beagley-custom-k3r5.conf` (Lab 6) |
 
@@ -92,7 +95,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 
 | Variable | What it is for | How we use it |
 |---|---|---|
-| `IMAGE_INSTALL` | Packages installed into the rootfs | `:append` with `dropbear`, `openssh-sftp-server`, `kernel-modules`, `ninvaders`, `usb-gadget-network` (Lab 13) |
+| `IMAGE_INSTALL` | Packages installed into the rootfs | `:append` with `dropbear`, `openssh-sftp-server`, `kernel-modules`, `ninvaders`, `usb-gadget-network` (Lab 13), `lcd1602-marquee` (Lab 16: the meta-package that pulls our module; `kernel-modules` pulls only the kernel recipe's modules) |
 | `IMAGE_FEATURES` | Named feature sets of the image | `debug-tweaks`: root login without a password |
 | `IMAGE_OVERHEAD_FACTOR` | Multiplier for the rootfs size when the ext4 image/partition is created | Poky default; a smaller rootfs gives a smaller partition (Lab 11) |
 
@@ -103,12 +106,12 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | Variable | What it is for | How we use it |
 |---|---|---|
 | `PN` / `PV` | Package name and version, taken from the file name `<PN>_<PV>.bb` | `ninvaders` / `0.1.1`; `${PV}` in the nInvaders `SRC_URI` |
-| `BPN` | `PN` without prefixes and suffixes like `-native` | `linux-bb.org`; part of the devtool build directory `${WORKDIR}/${BPN}-${PV}` (Lab 12) |
+| `BPN` | `PN` without prefixes and suffixes like `-native` | `linux-bb.org`; part of the devtool build directory `${WORKDIR}/${BPN}-${PV}` (Lab 12); `${includedir}/${BPN}/Module.symvers` of `lcd1602-marquee` (Lab 16) |
 | `SUMMARY` / `DESCRIPTION` | Short and long description | all our recipes and the kernel bbappend |
 | `HOMEPAGE` | Project URL | nInvaders |
 | `SECTION` | Software category | `console/games` |
-| `LICENSE` | SPDX license identifier | `GPL-2.0-only` (nInvaders), `MIT` (image, `extlinux-conf`, `usb-gadget-network`) |
-| `LIC_FILES_CHKSUM` | File with the license text and its MD5; detects license changes | `nInvaders.c;md5=...`; `${COMMON_LICENSE_DIR}/MIT` for our own files |
+| `LICENSE` | SPDX license identifier | `GPL-2.0-only` (nInvaders, `lcd1602-marquee`: `MODULE_LICENSE("GPL")` means GPL v2), `MIT` (image, `extlinux-conf`, `usb-gadget-network`) |
+| `LIC_FILES_CHKSUM` | File with the license text and its MD5; detects license changes; `beginline=` / `endline=` checksum only those lines | `nInvaders.c;md5=...`; `${COMMON_LICENSE_DIR}/MIT` for our own files; `lcd1602-marquee.c;beginline=1;endline=1` — only the SPDX line, so code edits keep the checksum (Lab 16) |
 | `COMMON_LICENSE_DIR` | Directory with the standard license texts in Poky | MIT license checksum in `extlinux-conf` and `usb-gadget-network` |
 | `COMPATIBLE_MACHINE` | Regex of machines the recipe may be built for; others skip it | `beagley-custom` in `beagley-overlays`: `devicetree.bbclass` defaults to `"^$"`, no machine (Lab 15) |
 | `PROVIDES` | Extra names the recipe can be requested by | `devicetree.bbclass` adds `virtual/dtb` to `beagley-overlays` (Lab 15) |
@@ -119,7 +122,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 
 | Variable | What it is for | How we use it |
 |---|---|---|
-| `SRC_URI` | What to fetch: archives, git, local `file://` | nInvaders tarball; `file://extlinux.conf`; `file://enable-extra-options.cfg` and `file://disable-unused.cfg` via `:append`; the `tps65219` kernel patch added by `devtool finish` (Lab 12); the script, unit and `.network` files of `usb-gadget-network` (Lab 13); `file://uEnv.txt` in `extlinux-conf` and the U-Boot fragment `file://net-fast-arp.cfg` (Lab 14) |
+| `SRC_URI` | What to fetch: archives, git, local `file://` | nInvaders tarball; `file://extlinux.conf`; `file://enable-extra-options.cfg` and `file://disable-unused.cfg` via `:append`; the `tps65219` kernel patch added by `devtool finish` (Lab 12); the script, unit and `.network` files of `usb-gadget-network` (Lab 13); `file://uEnv.txt` in `extlinux-conf` and the U-Boot fragment `file://net-fast-arp.cfg` (Lab 14); `file://lcd1602-marquee`, a whole directory, unpacked to `${WORKDIR}/lcd1602-marquee` (Lab 16) |
 | `SRC_URI[sha256sum]` | Checksum of a downloaded archive | nInvaders tarball |
 | `SOURCEFORGE_MIRROR` | Base URL of the SourceForge downloads | nInvaders `SRC_URI` |
 | `THISDIR` | Directory of the file being parsed | `${THISDIR}/files` in the bbappends |
@@ -134,11 +137,13 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | Variable | What it is for | How we use it |
 |---|---|---|
 | `WORKDIR` | Work directory of a recipe in `tmp/work/` | where `file://` sources are unpacked; source of `extlinux.conf` in `do_deploy`; kernel fragments as `${WORKDIR}/*.cfg` in `KERNEL_CONFIG_FRAGMENTS` |
-| `S` | Unpacked source directory | `${WORKDIR}` for `extlinux-conf`, `usb-gadget-network` and `beagley-overlays` (set by `devicetree.bbclass`); `ninvaders-0.1.1/` for nInvaders |
+| `S` | Unpacked source directory | `${WORKDIR}` for `extlinux-conf`, `usb-gadget-network` and `beagley-overlays` (set by `devicetree.bbclass`); `ninvaders-0.1.1/` for nInvaders; `${WORKDIR}/lcd1602-marquee` (Lab 16: a `file://` directory inside `S` makes `devtool finish` copy the edited file back as well as write a patch) |
 | `RECIPE_SYSROOT_NATIVE` | Sysroot with the host (`-native`) tools of a recipe | the `wic-tools` one is passed to `wic ls -n` / `wic cp -n` (Lab 15) |
 | `B` | Build directory (objects) | kernel `.config` in `build/` (Lab 5); `${WORKDIR}/${BPN}-${PV}` while the kernel is in the devtool workspace (Lab 12) |
 | `EXTERNALSRC` | `externalsrc.bbclass`: build the recipe from a local source tree instead of fetching | set by `devtool modify` in `workspace/appends/linux-bb.org_%.bbappend` to `workspace/sources/linux-bb.org` (Lab 12) |
-| `D` | Install destination, packaged afterwards (`image/` in `WORKDIR`) | `${D}${bindir}` in nInvaders and `usb-gadget-network` `do_install` |
+| `D` | Install destination, packaged afterwards (`image/` in `WORKDIR`) | `${D}${bindir}` in nInvaders and `usb-gadget-network` `do_install`; `MODLIB=${D}${nonarch_base_libdir}/modules/${KERNEL_VERSION}` in `module.bbclass` (Lab 16); `devtool deploy-target` copies it to the board |
+| `nonarch_base_libdir` | `/lib`, or `/usr/lib` with `usrmerge` | modules go to `/usr/lib/modules/6.12.57-beagley-ti/` (Lab 16) |
+| `includedir` | `/usr/include` | `module.bbclass` installs our `Module.symvers` to `${includedir}/${BPN}/` (`-dev` package, Lab 16) |
 | `bindir` | `/usr/bin` | install path of `ninvaders` and `usb-gadget-network` |
 | `systemd_system_unitdir` | `/usr/lib/systemd/system`, where packages install systemd units | `usb-gadget-network.service` (Lab 13) |
 | `systemd_unitdir` | `/usr/lib/systemd` | `${systemd_unitdir}/network/70-usb-gadget.network`: networkd configuration shipped by a package (Lab 13) |
@@ -154,8 +159,10 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `DEPENDS` | Build-time dependencies (headers and libraries in `recipe-sysroot`) | `ncurses` for nInvaders |
 | `CC` | Cross compiler with sysroot and machine flags | passed to the nInvaders Makefile; `$CC` from the SDK (Lab 8) |
 | `CFLAGS` / `LDFLAGS` | Compiler and linker flags | `CFLAGS:append = " -std=gnu17 -fcommon"` fixes old C code |
-| `EXTRA_OEMAKE` | Extra arguments for `make` in `oe_runmake` | overrides the hard-coded `CC=gcc` and `CFLAGS` of the nInvaders Makefile |
-| `PACKAGE_ARCH` | Architecture of the produced package | `${MACHINE_ARCH}` for `extlinux-conf` (board-specific file) |
+| `EXTRA_OEMAKE` | Extra arguments for `make` in `oe_runmake` | overrides the hard-coded `CC=gcc` and `CFLAGS` of the nInvaders Makefile; `module.bbclass` adds `KERNEL_SRC=${STAGING_KERNEL_DIR}` (Lab 16) |
+| `PACKAGE_ARCH` | Architecture of the produced package: which devices it is valid for and who may share it from sstate (`all`, `TUNE_PKGARCH`, `MACHINE_ARCH`) | `${MACHINE_ARCH}` for `extlinux-conf` (board-specific file); set by `module-base.bbclass:27` for kernel modules: a module fits one machine's kernel (Lab 16) |
+| `RPROVIDES` | Extra runtime names a package answers to | `kernel-module-lcd1602-marquee` added by `kernel-module-split.bbclass` to the versioned module package; not written in our recipe (Lab 16) |
+| `RDEPENDS` | Runtime dependencies of a package | the empty meta-package `lcd1602-marquee` `RDEPENDS` on `kernel-module-lcd1602-marquee-6.12.57-beagley-ti` (Lab 16) |
 | `FILES` | Which installed files go into which package; a file in `${D}` that no package takes fails QA with `installed-vs-shipped` | `FILES:${PN} += "${systemd_unitdir}/network"` in `usb-gadget-network` (Lab 13) |
 
 ---
@@ -197,6 +204,24 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `CONFIG_USB_DWC3_DUAL_ROLE`, `CONFIG_USB_ROLE_SWITCH` | DWC3 host and device support, USB role switch class | from `bb.org_defconfig`; with `usb-role-switch` in the DTS the USB-C port starts in the `device` role (Lab 13) |
 | `CONFIG_ROOT_NFS`, `CONFIG_IP_PNP` | Root filesystem over NFS, kernel IP configuration | built in; needed for NFS root (Lab 2, the `nfs` label of Lab 13) |
 | `CONFIG_VFAT_FS` | FAT filesystem | built in; mounts `/boot/firmware` (Lab 10) |
+
+---
+
+## Kernel modules (Lab 16)
+
+| Name | What it is for | How we use it |
+|---|---|---|
+| `inherit module` | `module.bbclass`: builds an out-of-tree module with kbuild (`make` → default target, `do_install` → `modules_install`) and splits it into `kernel-module-*` packages | `lcd1602-marquee`; example in `poky/meta-skeleton/recipes-kernel/hello-mod/` |
+| `STAGING_KERNEL_DIR` | Shared kernel sources, `tmp/work-shared/<machine>/kernel-source` | passed as `KERNEL_SRC` to our `Makefile` |
+| `STAGING_KERNEL_BUILDDIR` | Shared kernel build tree, `tmp/work-shared/<machine>/kernel-build-artifacts`: `.config`, `include/generated/`, `Module.symvers`, `kernel-abiversion` | passed as `O=`; filled by the kernel `do_shared_workdir`, which has no sstate, so the first module build recompiles the kernel |
+| `KERNEL_SRC` | Not a BitBake variable: the `make` variable our module `Makefile` reads the kernel tree from | `KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build` keeps the Makefile working on the board |
+| `KERNEL_VERSION` | Kernel release of the image, read from `kernel-abiversion` (`module-base.bbclass`) | `6.12.57-beagley-ti`, the same as `uname -r`; in `MODLIB` and in the module package name |
+| `KERNEL_MODULE_PACKAGE_SUFFIX` | Suffix of module package names, default `-${KERNEL_VERSION}` | `kernel-module-lcd1602-marquee-6.12.57-beagley-ti` |
+| `KERNEL_MODULE_PROVIDE_VIRTUAL` | `1` (default): each module package also `RPROVIDES` its name without the suffix | lets the image ask for `kernel-module-lcd1602-marquee` without the kernel version |
+| `updates/` (`INSTALL_MOD_DIR`) | Directory of external modules under `/lib/modules/<release>/`; `depmod` searches it first | `updates/lcd1602-marquee.ko.xz` |
+| `MODULE_DEVICE_TABLE(of, ...)` | Puts the `compatible` strings into the module as `alias of:N*T*C<compatible>`; `depmod` copies them to `modules.alias` at `do_rootfs` | udev's `kmod load` finds `lcd1602_marquee` by the device `MODALIAS` |
+| `CONFIG_MODULE_COMPRESS_XZ` / `CONFIG_MODULE_COMPRESS_ALL` | `modules_install` compresses every module | all modules of our image, ours too, are `.ko.xz` |
+| `CONFIG_MODVERSIONS` | Stores and checks a CRC per exported symbol | not set: CRCs are `0x00000000`, a module is matched to the kernel by `vermagic` only |
 
 ---
 

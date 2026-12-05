@@ -81,8 +81,9 @@ documentation or the "Known issues" list up to date.
 ## Commands
 
 The `Makefile` in the repository root wraps the common ones: `make distro` (full image), `make kernel`
-(`bitbake linux-bb.org`), `make bb CMD="<bitbake arguments>"` (one bitbake command; quotes and pipes in
-`CMD` reach the container shell, e.g. `make bb CMD="-e <recipe> | grep ^VAR="`), `make runcon` (interactive kas shell), `make deploy` / `make undeploy`,
+(`bitbake linux-bb.org`), `make bb CMD="<bitbake arguments>"` (one bitbake command; quotes, pipes and `$` in
+`CMD` reach the container shell unchanged, e.g. `make bb CMD="-e <recipe> | grep ^VAR="`; `$` is escaped only for
+the host shell, as `\$` inside double quotes, never as make's `$$`), `make runcon` (interactive kas shell in the host network, so `devtool deploy-target` reaches the board), `make deploy` / `make undeploy`,
 `make sd SD=sdX` (write the image to an SD card, then power the card off; it uses `sudo` and erases the
 card, so leave running it to the user).
 
@@ -126,6 +127,9 @@ read `build/deploy-ti/images/beagley-custom/beagley-ai-image-beagley-custom.root
 - Kernel config fragments must be listed in `KERNEL_CONFIG_FRAGMENTS` (`SRC_URI` only fetches them). meta-ti runs
   `merge_config.sh -m`, which drops rejected values silently: after changing a fragment, check `build/.config`.
 - Source patches use the `git format-patch` format (an `Upstream-Status:` header is preferred).
+- Patches are for fetched sources. For a recipe whose sources live in the layer (a `file://` directory inside `S`,
+  e.g. `lcd1602-marquee`), edit the files directly: `devtool finish` writes both a patch and the edited file, and
+  the next `do_patch` fails.
 - When adding a recipe: `LICENSE` + `LIC_FILES_CHKSUM`, `SRC_URI[sha256sum]`.
 - When changing a dependency refspec, update `kas-project.lock.yml` and the table in `README.md`.
 - When renaming the image, machine or distro, update `kas-project.yml`, `README.md` and this file.

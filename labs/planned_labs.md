@@ -13,23 +13,101 @@ The list has two parts:
 
 # Fundamentals
 
-## Out-of-tree kernel driver for the LCD1602
+## The LCD1602 on standard bindings: a chain of drivers described by the Device Tree
 
-**Goal:** build the user's own I2C driver for the LCD1602 display as an out-of-tree kernel module with our layer, install it into the image and let it load automatically when the overlay describes the device.
+**Goal:** drive the same LCD1602 module with drivers that are already in the kernel, without any code of ours, by describing the hardware as it is: two chips connected in series. See how the Device Tree turns this chain into nodes linked by references, and how each driver serves one chip and offers a standard interface to the next one.
 
-**Background:** the driver is written by the user outside this repository: `~/Documents/Beagley_ai/BeagleY-AI/lcd1602_driver/`, versions `lcd1602_v1_skeleton.c` … `lcd1602_v6_sysfs.c` (I2C probe, HD44780 init in 4-bit mode over PCF8574, `/dev/lcd1602` miscdevice, mutex, delayed work marquee, sysfs attributes `backlight` and `scroll_delay_ms`), `MODULE_DEVICE_TABLE(of, ...)` with `custom,lcd1602-marquee`. It was built on the board under Debian with `KDIR ?= /lib/modules/$(uname -r)/build`. Our image has no compiler and no kernel headers, so the module has to be cross-built against the exact kernel of the image. Our kernel also has `CONFIG_GPIO_PCF857X=m` and `CONFIG_HD44780=m`: the same display can probably be described with standard bindings only (not checked on hardware).
+**Background:** the display module has two chips. The **PCF8574** is an I2C GPIO expander at `0x27`: it has 8 pins P0–P7, set by one I2C byte write. The **HD44780** is the LCD controller, its inputs are soldered to the expander: P0 → RS, P1 → RW, P2 → E, P3 → backlight, P4–P7 → D4–D7. Our `lcd1602-marquee` driver (Lab 16) has this wiring hard-coded (`LCD_RS 0x01`, `LCD_ENABLE 0x04`, `LCD_BACKLIGHT 0x08`, data in the upper nibble) and writes the bytes to the expander itself. Its DT node, `compatible = "custom,lcd1602-marquee"`, describes our software (a driver with a marquee), not the chips, and the `custom` vendor prefix is not registered, so `dtbs_check` would warn.
 
-The Device Tree side is ready since Lab 15: `recipes-bsp/beagley-overlays/files/k3-am67a-beagley-ai-lcd1602.dtso` (label `lcd1602`) is enabled in the `beagley` label of `extlinux.conf` and creates the I2C device `1-0027` on `i2c-1` (`mcu_i2c0`), `modalias` `of:Nlcd1602T(null)Ccustom,lcd1602-marquee`, with no driver bound. The `custom` vendor prefix is not in `vendor-prefixes.yaml`, so `dtbs_check` would warn.
+The kernel has a binding and a driver for each chip, and our kernel builds them as modules (checked 2026-12-06): `nxp,pcf8574` → `gpio-pcf857x` (`CONFIG_GPIO_PCF857X=m`) turns the expander into an ordinary Linux GPIO controller with 8 lines; `hit,hd44780` → `hd44780` (`CONFIG_HD44780=m`, with `CONFIG_CHARLCD=m`, `CONFIG_AUXDISPLAY=y`) drives an HD44780 through any GPIO lines named in the DT and creates `/dev/lcd`. The second example in `Documentation/devicetree/bindings/auxdisplay/hit,hd44780.yaml` is exactly our module: a PCF8574 at `0x27` with the same wiring.
+
+The resulting stack, each layer a separate driver:
+
+```text
+/dev/lcd  ← charlcd (text, escape sequences, drivers/auxdisplay/charlcd.c)
+          ← hd44780 (HD44780 protocol; a GPIO *consumer*: data-gpios, enable-gpios, rs-gpios ...)
+          ← gpiolib (gpiod_set_array_value_cansleep(), hd44780.c:74–167)
+          ← gpio-pcf857x (a GPIO *provider*: gpio-controller, #gpio-cells; set_multiple, gpio-pcf857x.c:177)
+          ← I2C core ← i2c-omap (mcu_i2c0)
+```
+
+In the DT this is a graph, not only a tree: the parent/child relation is the bus address (the expander is a child of `mcu_i2c0`, `reg = <0x27>`), and the phandle references (`<&pcf8574 4 0>`) are the other wires (GPIO, and in other boards clocks, interrupts, regulators).
+
+Draft overlay, from the binding example (`0` = `GPIO_ACTIVE_HIGH`):
+
+```dts
+// SPDX-License-Identifier: MIT
+/dts-v1/;
+/plugin/;
+
+&{/chosen} {
+	overlays {
+		k3-am67a-beagley-ai-lcd1602-std.layer = __TIMESTAMP__;
+	};
+};
+
+&mcu_i2c0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	pcf8574: gpio@27 {
+		compatible = "nxp,pcf8574";
+		reg = <0x27>;
+		gpio-controller;
+		#gpio-cells = <2>;
+	};
+};
+
+&{/} {
+	display-controller {
+		compatible = "hit,hd44780";
+		display-height-chars = <2>;
+		display-width-chars = <16>;
+		data-gpios = <&pcf8574 4 0>, <&pcf8574 5 0>, <&pcf8574 6 0>, <&pcf8574 7 0>;
+		enable-gpios = <&pcf8574 2 0>;
+		rs-gpios = <&pcf8574 0 0>;
+		rw-gpios = <&pcf8574 1 0>;
+		backlight-gpios = <&pcf8574 3 0>;
+	};
+};
+```
 
 **Plan:**
-- Recipe with `inherit module`, based on `poky/meta-skeleton/recipes-kernel/hello-mod/`. `module.bbclass` passes `KERNEL_SRC=${STAGING_KERNEL_DIR}` and runs the `modules_install` target: adapt the `Makefile` (`KDIR` → `KERNEL_SRC`, add `modules_install`).
-- Sources: local files in the layer (`file://`) or the user's git repository with `SRCREV`. `LICENSE = "GPL-2.0-only"` and `LIC_FILES_CHKSUM` with a license file in the sources; how it relates to `MODULE_LICENSE("GPL")`.
-- Packaging: the class names the package `kernel-module-lcd1602-<kernel version>`; `RPROVIDES`, and how the module gets into the image (`IMAGE_INSTALL` or `MACHINE_EXTRA_RRECOMMENDS`). Check it in the image manifest and in `/lib/modules/$(uname -r)/updates/` (or `extra/`).
-- Autoload: with the overlay from Lab 15, udev loads the module by `modalias` (`of:N...Ccustom,lcd1602-marquee`), so `KERNEL_MODULE_AUTOLOAD` is not needed. Check: booted with the `safe` label (no overlays) the module is not loaded, with `beagley` it loads by itself. Check `modinfo`, `cat /sys/bus/i2c/devices/1-0027/modalias`, `udevadm monitor`.
-- Fast cycle for the driver versions: `devtool modify`, `devtool build`, `devtool deploy-target` (Lab 7, now for a kernel module), `rmmod` / `modprobe`.
-- Optional: describe the display with the standard `nxp,pcf8574` GPIO expander and `hit,hd44780` bindings in a second overlay in `beagley-overlays`, without our driver, and compare: the DT describes hardware, not a driver.
+- Read the two bindings (`gpio/nxp,pcf8575.yaml`, it covers the whole PCF857x family, and `auxdisplay/hit,hd44780.yaml`): provider properties (`gpio-controller`, `#gpio-cells`) and consumer properties (`*-gpios`), what the two cells after the phandle mean.
+- Add `k3-am67a-beagley-ai-lcd1602-std.dtso` to `beagley-overlays`; check it with `fdtoverlay` on the host (Lab 15). Never enable it together with `lcd1602`: both describe the device at `0x27`. A PXE label `tftp-nfs-lcdstd` (`leds-monitor` + `lcd1602-std`) in `host-config/srv/tftp/pxelinux.cfg/`.
+- On the board: udev loads `gpio_pcf857x`, `hd44780`, `charlcd` by `MODALIAS` (Lab 16, Step 5.5) — in which order, and what happens when `hd44780` probes before the GPIO controller exists (`-EPROBE_DEFER`, `/sys/kernel/debug/devices_deferred`). The device links the kernel creates from the phandles (`fw_devlink`, `/sys/class/devlink/`).
+- See the chain: `ls /sys/bus/i2c/devices/1-0027/` (`driver` → `pcf857x`, a `gpiochipN` below it), `cat /sys/kernel/debug/gpio` (which lines are taken and by whom), `/sys/bus/platform/devices/display-controller/driver`.
+- Use it: `printf '\fHello std\n' > /dev/lcd` (`\f` clears the display), the escape sequences of `charlcd.c` (cursor, backlight).
+- The middle layer by hand: a variant overlay with the expander node only (no `display-controller`), `libgpiod` tools in the image (`gpiodetect`, `gpioinfo`, `gpioset`): switch the backlight (P3) from user space, then send one HD44780 command by toggling RS/E/D4–D7 with `gpioset`. This is what `hd44780` and our driver do.
+- Compare with `lcd1602-marquee`: features (marquee, sysfs attributes vs escape sequences), lines of our code (0 vs ~350), I2C traffic for the same text (our driver writes nibble + E in one byte; the generic path sets GPIO lines through gpiolib), time to write 32 characters.
+- Optional: the "proper" design — rewrite `lcd1602-marquee` as a GPIO consumer (`devm_gpiod_get_array()` for the pins named in its own DT node) or keep the standard stack and do the marquee in user space over `/dev/lcd`. `dtbs_check` for both overlays.
 
-**Done when:** after flashing the image, with the LCD overlay enabled, the module loads by itself, `echo text > /dev/lcd1602` shows the text, the sysfs attributes work, and the module is built and packaged by our layer.
+**Done when:** the display works with the standard overlay and no code of ours; the lab shows the chain on the board (`pcf857x` bound to `1-0027`, its GPIO lines held by `hd44780`, `/dev/lcd`), the backlight is switched from user space through the expander alone, and there is a comparison table of the standard stack and `lcd1602-marquee`.
+
+---
+
+## Kernel bugs and how to find them: oops, panic, sanitizers, kgdb
+
+**Goal:** break the kernel on purpose in the typical ways (NULL pointer, out-of-bounds, use-after-free, sleeping in atomic context, deadlock, hang, leak), see how each one shows up, and learn the tools that find them: reading an oops, `printk` and dynamic debug, sanitizers (KASAN, KFENCE, UBSAN, kmemleak, lockdep), keeping the log of a panic, and a kernel debugger (kgdb / kdb). Build the debug kernel the Yocto way, without touching the normal image.
+
+**Background:** Lab 16 showed that a failed `probe()` only leaves the device without a driver, while a crash or a hang in a driver can take the boot down. Our `lcd1602-marquee` driver and the `devtool` cycle of Lab 16 are the test bench: each bug is a small change in the driver, deployed with `devtool deploy-target`, plus the kernel's own crash test module LKDTM (`/sys/kernel/debug/provoke-crash/DIRECT`). What our kernel has now (`.config` of `linux-bb.org` 6.12.57, checked 2026-12-06):
+
+* **On:** `KALLSYMS_ALL`, `FRAME_POINTER`, `STACKTRACE` (readable oops back traces); `DYNAMIC_DEBUG`, `FTRACE`, `FUNCTION_TRACER`, `KPROBES`, `KPROBE_EVENTS`, `DEBUG_FS`; `KFENCE=y`, but `KFENCE_SAMPLE_INTERVAL=0`, so it is off until `kfence.sample_interval=` on the command line; `SLUB_DEBUG` (off at boot, `slub_debug=` enables it); `DEBUG_LIST`, `BUG_ON_DATA_CORRUPTION`, `HARDENED_USERCOPY`, `FORTIFY_SOURCE`, `STACKPROTECTOR_STRONG`, `VMAP_STACK`; `SOFTLOCKUP_DETECTOR`, `DETECT_HUNG_TASK`; `MAGIC_SYSRQ` (+ `_SERIAL`); `PSTORE=y`, `PSTORE_RAM=m`; `KEXEC=y`, `CRASH_DUMP=y`; the K3 RTI hardware watchdog (`K3_RTI_WATCHDOG=y`).
+* **Off:** `KASAN`, `UBSAN`, `KCSAN`, `DEBUG_KMEMLEAK`, `PROVE_LOCKING` (lockdep), `DEBUG_ATOMIC_SLEEP`, `KGDB`, `LKDTM`; `DEBUG_INFO_NONE=y` (no DWARF: no source lines in `faddr2line` / gdb, and the `-dbg` package of `lcd1602-marquee` was empty); `PANIC_ON_OOPS` off and `PANIC_TIMEOUT=0` (after a panic the board hangs, no reboot).
+* **Arch notes:** arm64 supports KASAN generic and software tags (`HAVE_ARCH_KASAN_SW_TAGS`); `HAVE_ARCH_KASAN_HW_TAGS` and `ARM64_MTE=y` are only kernel support: the Cortex-A53 (ARMv8.0) has no MTE, which needs ARMv8.5. KMSAN (uninitialized memory) is x86-only. `RANDOMIZE_BASE=y` (KASLR) moves the kernel addresses at every boot: `nokaslr` for gdb.
+* **Not checked yet:** whether the BeagleY-AI exposes JTAG for OpenOCD; whether a `ramoops` reserved-memory region exists in our DTB (pstore needs one, probably through an overlay of our `beagley-overlays`).
+
+**Plan:**
+- Yocto side first: a debug kernel without changing the normal one. A `debug.cfg` fragment (`DEBUG_INFO_DWARF5`, `GDB_SCRIPTS`, `KASAN` generic, `UBSAN`, `DEBUG_KMEMLEAK`, `PROVE_LOCKING`, `DEBUG_ATOMIC_SLEEP`, `LKDTM=m`, `KGDB`, `KGDB_SERIAL_CONSOLE`, `KGDB_KDB`) enabled only from a kas overlay file (`kas-project.yml:kas-debug.yml`), with its own `CONFIG_LOCALVERSION` (`-beagley-dbg`): KASAN changes the module ABI without changing `vermagic` otherwise, so modules of the normal kernel must refuse to load. Check every option in `build/.config` (Lab 11). Compare `Image` size, boot time and free memory with the normal kernel; boot it over TFTP + NFS with its own rootfs (Lab 14).
+- Read an oops: inject a NULL dereference in `lcd1602_probe()`. Parts of the message (`Unable to handle kernel NULL pointer dereference at virtual address ...`, `pc : lcd1602_probe+0x.../0x... [lcd1602_marquee]`, `lr`, registers, `Call trace:`, `Tainted: ... O` for an out-of-tree module); what happens to the udev worker and to `modprobe`; `scripts/faddr2line` and `scripts/decode_stacktrace.sh` with the `.ko` / `vmlinux` from the build tree, before and after `DEBUG_INFO`.
+- Debug by printing, the obvious way first: `pr_info` / `dev_info` around the bug, log levels and `dmesg -n`, then `pr_debug` / `dev_dbg` switched on at run time with dynamic debug (`/sys/kernel/debug/dynamic_debug/control`, `dyndbg=` for a module), `trace_printk` and the ftrace `function_graph` tracer on our driver's functions, a kprobe event on `lcd1602_write` without changing the code. When printing changes the timing and hides the bug.
+- Memory bugs with sanitizers: out-of-bounds on `marquee_buf`, use-after-free (`kfree` then access), double free, a leak in `probe()` — with KASAN (report format: access type, allocation and free stacks, shadow memory), with KFENCE on the normal kernel (`kfence.sample_interval=100`, sampling, why it is fit for production), with `slub_debug=FZPU`, and kmemleak (`/sys/kernel/debug/kmemleak`). UBSAN for undefined behaviour (shift, signed overflow, array index).
+- Locking and context bugs: `msleep()` under a spinlock (`BUG: sleeping function called from invalid context`, `DEBUG_ATOMIC_SLEEP`), the driver mutex taken twice or in the wrong order (lockdep report), an endless loop with preemption off in the marquee work (soft lockup), a task blocked forever (hung task, 120 s).
+- Panic: `echo c > /proc/sysrq-trigger`, `panic_on_oops=1`, `panic=10` for an automatic reboot; keep the log across the reboot with pstore / ramoops (reserved-memory node, `/sys/fs/pstore/`), the hardware watchdog resetting a hung board. Optional: kdump (`crashkernel=`, `kexec-tools`, `makedumpfile`, `crash`) and why it costs more.
+- Kernel debugger: kgdb over the UART with `kgdboc=ttyS2,115200` and `kgdbwait` or `echo g > /proc/sysrq-trigger`, `gdb-multiarch` (or the Yocto `gdb-cross-aarch64`) on the host with `vmlinux` and `nokaslr`; the `lx-symbols`, `lx-dmesg`, `lx-lsmod` helpers from `GDB_SCRIPTS`; a breakpoint in `lcd1602_probe()` and stepping through it. kdb on the console without a host. The console and kgdb share `ttyS2`: `agent-proxy` or a second UART. Optional: JTAG with OpenOCD, if the board allows it.
+- Summary table: bug class × symptom without tools × tool that finds it × cost (rebuild, run-time overhead, fit for production).
+
+**Done when:** each injected bug (NULL dereference, out-of-bounds, use-after-free, leak, sleep in atomic, deadlock, soft lockup) is reproduced on the board and found with at least one tool, with its report in the lab; an oops is decoded to a source line; the log of a panic is read after the reboot; kgdb stops at a breakpoint in our driver; and the debug kernel is built from a kas overlay while the normal image stays unchanged.
 
 ---
 
@@ -355,13 +433,13 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 | Stage | Topic | Done | Planned |
 |---|---|---|---|
 | 1 | Boot chain without Yocto: ROM, U-Boot, kernel, rootfs | Lab 1, Lab 10, Lab 14 | Compressed kernel image |
-| 2 | Device Tree and overlays | Lab 10, Lab 15 | |
+| 2 | Device Tree and overlays | Lab 10, Lab 15 | The LCD1602 on standard bindings |
 | 3 | Yocto core concepts: task pipeline, packages vs deploy, sstate | Labs 2–4, Lab 10 | Build analysis |
 | 4 | Variables, overrides, layers | Labs 2, 4–6, 9 | Variables, overrides and layer priorities |
 | 5 | Vendor BSP (meta-ti) | Lab 6 (`k3r5`) | Layer map: BSP, distro and the vendor images; Reading the vendor BSP |
 | 6 | System updates | | System updates; then A/B updates |
-| — | Developer tools | Lab 7 (devtool), Lab 8 (SDK) | |
-| — | Kernel and security | Lab 5, Lab 11, Lab 12 | Out-of-tree kernel driver for the LCD1602; Updating the kernel version; TrustZone and OP-TEE; FIT images and verified boot; OpenSSH |
+| — | Developer tools | Lab 7 (devtool), Lab 8 (SDK) | Kernel bugs and how to find them |
+| — | Kernel and security | Lab 5, Lab 11, Lab 12, Lab 16 | Updating the kernel version; TrustZone and OP-TEE; FIT images and verified boot; OpenSSH |
 | — | Image content and hardware enablement | | Boot-time services audit; TI firmware and accelerators |
 | — | Real time: Linux and the R5F cores | | PREEMPT_RT in our kernel; Zephyr on the R5F real-time core |
 | — | Networking | Lab 13 | |

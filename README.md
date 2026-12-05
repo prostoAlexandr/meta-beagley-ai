@@ -13,7 +13,7 @@ modules, custom kernel config fragments and a custom recipe.
 |---|---|
 | `kas-project.yml` | kas configuration: machine, distro, target and the list of dependency layers |
 | `kas-project.lock.yml` | pinned commits of the dependencies (reproducible builds) |
-| `Makefile` | host shortcuts: `make kernel`, `make bb CMD="..."` (one bitbake command in kas-container), `make distro`, `make runcon` (kas-container shell), `make deploy` / `make undeploy` (TFTP bind mount, PXE menu from `host-config/` and `/nfs` rootfs for a network boot), `make sd SD=sdX` (write the image to an SD card and power the card off) |
+| `Makefile` | host shortcuts: `make kernel`, `make bb CMD="..."` (one bitbake command in kas-container), `make distro`, `make runcon` (kas-container shell in the host network, so `devtool deploy-target` reaches the board), `make deploy` / `make undeploy` (TFTP bind mount, PXE menu from `host-config/` and `/nfs` rootfs for a network boot), `make sd SD=sdX` (write the image to an SD card and power the card off) |
 | `host-config/` | files of the development host changed for this project (TFTP/PXE, DHCP, NFS, SSH), laid out as from `/`; list and install steps in `host-config/README.md` |
 | `conf/layer.conf` | registers the `meta-beagley-ai` layer, priority 6, compatible with `scarthgap` |
 | `conf/machine/beagley-custom.conf` | `beagley-custom` machine on top of `beagley-ai` from `meta-beagle` |
@@ -25,6 +25,7 @@ modules, custom kernel config fragments and a custom recipe.
 | `recipes-core/images/beagley-ai-image.bb` | `beagley-ai-image` image based on `core-image-minimal` |
 | `recipes-games/ninvaders/` | nInvaders 0.1.1 recipe |
 | `recipes-kernel/linux/` | `bbappend` for `linux-bb.org` with kernel config fragments |
+| `recipes-kernel/lcd1602-marquee/` | out-of-tree I2C driver for the LCD1602 (`inherit module`): `/dev/lcd1602`, marquee, sysfs `backlight` and `scroll_delay_ms`; loaded by udev from the `lcd1602` overlay |
 
 ### kas project
 
@@ -109,7 +110,8 @@ Based on `poky.conf`:
 - `dropbear` — SSH server;
 - `openssh-sftp-server` — SFTP (for `scp`/`sftp` over dropbear);
 - `kernel-modules` — all kernel modules;
-- `ninvaders` — the console game from this layer.
+- `ninvaders` — the console game from this layer;
+- `lcd1602-marquee` — our LCD1602 driver module (`updates/lcd1602-marquee.ko.xz`).
 
 ### Kernel (`linux-bb.org_%.bbappend`)
 

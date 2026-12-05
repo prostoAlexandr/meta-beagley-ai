@@ -38,20 +38,29 @@ kernel:
 
 # One BitBake command in kas-container: make bb CMD="<bitbake arguments>".
 # BitBake options (-c, -e, -k) cannot be passed as make arguments, make takes
-# them as its own. CMD reaches the recipe through the environment ($$CMD, not
-# $(CMD)), so quotes and pipes in it get to the container shell unchanged:
+# them as its own. Make expands `$` in a command-line variable before it reaches
+# the recipe (`$P` is the empty make variable P), so the recipe gets a raw copy:
+# BB_CMD is $(value CMD), unexpanded, and reaches the shell through the
+# environment ($$BB_CMD, not $(BB_CMD)). Quotes, pipes and `$` in CMD get to
+# the container shell unchanged; write the command as in that shell:
 #   make bb CMD="-e <recipe> | grep ^VAR="
+#   make bb CMD="-e <recipe> | grep -A8 '^# \$VAR '"   (\$: for the host shell only)
+export BB_CMD := $(value CMD)
 bb:
-	@test -n "$$CMD" || { echo 'Usage: make bb CMD="<recipe>" (or "-c <task> <recipe>", "-e <recipe> | grep ^VAR=")'; exit 1; }
-	$(KAS) shell $(KAS_FILE) -c "bitbake $$CMD"
+	@test -n "$$BB_CMD" || { echo 'Usage: make bb CMD="<recipe>" (or "-c <task> <recipe>", "-e <recipe> | grep ^VAR=")'; exit 1; }
+	$(KAS) shell $(KAS_FILE) -c "bitbake $$BB_CMD"
 
 # Full image: rootfs tarball for /nfs, wic for the SD card, bootloaders.
 distro:
 	$(KAS) build $(KAS_FILE)
 
 # Interactive shell with the BitBake environment set up; leave it with `exit`.
+# The container shares the host network (--network=host), so the board is
+# reachable over ssh (devtool deploy-target). In the default docker bridge the
+# connection is forwarded docker0 -> board interface, and the NetworkManager
+# "shared" connection of that interface rejects new forwarded connections.
 runcon:
-	$(KAS) shell $(KAS_FILE)
+	$(KAS) --runtime-args "--network=host" shell $(KAS_FILE)
 
 # Serve the current build for a network boot:
 #   - TFTP: the deploy directory is bind-mounted read-only at $(TFTP_DIR), so

@@ -12,6 +12,7 @@ IMAGE_INSTALL:append = "\
     kernel-modules \
     ninvaders \
     usb-gadget-network \
+    lcd1602-marquee \
 "
 
 IMAGE_FEATURES += " debug-tweaks"
