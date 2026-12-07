@@ -88,6 +88,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `DISTRO_NAME` / `DISTRO_VERSION` | Human-readable name and version (`/etc/os-release`) | `BeagleY-AI Custom Lab Distribution`, `1.0` |
 | `DISTRO_FEATURES` | Software features of the distribution | `:append = " pam"` |
 | `INIT_MANAGER` | Init system | `systemd`; also adds `systemd usrmerge` to `DISTRO_FEATURES` |
+| `VIRTUAL-RUNTIME_<name>` | Distro choice of the package that fills a runtime role; packagegroups and recipes list the variable, not the package (defaults in poky `default-providers.inc`) | `VIRTUAL-RUNTIME_base-utils-syslog = ""`: no syslog daemon; the default `busybox-syslog` took `/dev/log` away from journald (Lab 17) |
 
 ---
 
@@ -126,7 +127,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `SRC_URI[sha256sum]` | Checksum of a downloaded archive | nInvaders tarball |
 | `SOURCEFORGE_MIRROR` | Base URL of the SourceForge downloads | nInvaders `SRC_URI` |
 | `THISDIR` | Directory of the file being parsed | `${THISDIR}/files` in the bbappends |
-| `FILESEXTRAPATHS` | Extra directories to search for `file://` entries | `:prepend := "${THISDIR}/files:"` in the kernel, `base-files` and U-Boot (Lab 14) bbappends |
+| `FILESEXTRAPATHS` | Extra directories to search for `file://` entries | `:prepend := "${THISDIR}/files:"` in the kernel, `base-files`, U-Boot (Lab 14) and `systemd-conf` (Lab 17) bbappends |
 | `FILESPATH` | Final search list for `file://`, built from `FILESEXTRAPATHS` and `FILESOVERRIDES` | explains why our files win over the originals (Lab 5); `devtool modify` prepends `workspace/sources/<recipe>/oe-local-files`, so the fragment copies there are used instead of the layer ones (Lab 12) |
 | `FILESOVERRIDES` | Override names tried as subdirectories (`files/<override>/`) | `files/beagley-distro/motd` (distro), `files/beagley-custom/fstab` (machine) |
 
@@ -146,7 +147,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `includedir` | `/usr/include` | `module.bbclass` installs our `Module.symvers` to `${includedir}/${BPN}/` (`-dev` package, Lab 16) |
 | `bindir` | `/usr/bin` | install path of `ninvaders` and `usb-gadget-network` |
 | `systemd_system_unitdir` | `/usr/lib/systemd/system`, where packages install systemd units | `usb-gadget-network.service` (Lab 13) |
-| `systemd_unitdir` | `/usr/lib/systemd` | `${systemd_unitdir}/network/70-usb-gadget.network`: networkd configuration shipped by a package (Lab 13) |
+| `systemd_unitdir` | `/usr/lib/systemd` | `${systemd_unitdir}/network/70-usb-gadget.network`: networkd configuration shipped by a package (Lab 13); `${systemd_unitdir}/journald.conf.d/10-beagley.conf` from the `systemd-conf` bbappend (Lab 17) |
 | `DEPLOYDIR` | Output directory of `do_deploy`, copied to `DEPLOY_DIR_IMAGE` | `extlinux-conf` deploys `extlinux.conf` and `uEnv.txt` (Lab 14) there |
 | `DEPLOY_DIR_IMAGE` | Where images, bootloaders, kernel and DTBs are deployed | `build/deploy-ti/images/beagley-custom/`; wic builds the FAT partition from it |
 
@@ -163,6 +164,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `PACKAGE_ARCH` | Architecture of the produced package: which devices it is valid for and who may share it from sstate (`all`, `TUNE_PKGARCH`, `MACHINE_ARCH`) | `${MACHINE_ARCH}` for `extlinux-conf` (board-specific file); set by `module-base.bbclass:27` for kernel modules: a module fits one machine's kernel (Lab 16) |
 | `RPROVIDES` | Extra runtime names a package answers to | `kernel-module-lcd1602-marquee` added by `kernel-module-split.bbclass` to the versioned module package; not written in our recipe (Lab 16) |
 | `RDEPENDS` | Runtime dependencies of a package | the empty meta-package `lcd1602-marquee` `RDEPENDS` on `kernel-module-lcd1602-marquee-6.12.57-beagley-ti` (Lab 16) |
+| `RRECOMMENDS` | Weak runtime dependencies: installed if available, skipped without an error if empty or excluded | `packagegroup-core-boot` recommends `${VIRTUAL-RUNTIME_base-utils-syslog}`; checked with `bitbake -e` after emptying the variable (Lab 17) |
 | `FILES` | Which installed files go into which package; a file in `${D}` that no package takes fails QA with `installed-vs-shipped` | `FILES:${PN} += "${systemd_unitdir}/network"` in `usb-gadget-network` (Lab 13) |
 
 ---
@@ -305,3 +307,13 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `EmitRouter=` / `EmitDNS=` (`[DHCPServer]`) | Send a default router / DNS server to the clients (both default to `yes`) | `no`: the host must not route its traffic through the board |
 | `[DHCPServerStaticLease]` | Fixed address for a client MAC | `02:be:ac:00:00:01` → `192.168.7.1` |
 | `KeepConfiguration=` | Keep addresses when networkd stops or reconfigures | not set by us; `yes` by default when `/` is on NFS, so the generated `70-eth0.network` is safe |
+
+---
+
+## journald configuration (Lab 17)
+
+| Name | What it is for | How we use it |
+|---|---|---|
+| `journald.conf.d/*.conf` | Drop-in files of journald, read in name order after `/etc/systemd/journald.conf`; a later file overrides an earlier one | poky `systemd-conf` ships `00-systemd-conf.conf`; our `10-beagley.conf` overrides it |
+| `ForwardToSyslog=` | Send a copy of every message to `/run/systemd/journal/syslog` for a syslog daemon | `no`: there is no syslog daemon; with busybox syslogd every forward was lost (`missed`) |
+| `Audit=` | Whether journald switches kernel auditing on (`yes`, default) or off at start; does not stop collecting audit records | `no`: there is no `auditd`, the records only reached the UART console |

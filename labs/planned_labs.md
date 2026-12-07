@@ -301,24 +301,6 @@ The kernel is also tied to our two config fragments (a renamed or removed option
 
 ---
 
-## Boot-time services audit
-
-**Goal:** list everything that starts when the board boots, understand what each item does and why it is there, and keep only what we need.
-
-**Background:** the image is based on `core-image-minimal` with systemd, but `packagegroup-core-boot`, `kernel-modules`, `MACHINE_EXTRA_RRECOMMENDS` from meta-ti and systemd presets still start services and load modules that we never chose on purpose.
-
-**Plan:**
-- Make the list on the board: `systemctl list-units --type=service`, `systemctl list-unit-files --state=enabled`, `lsmod`, and the boot log (`journalctl -b`, `dmesg`). Note which messages and errors appear at every boot.
-- Measure the boot time: `systemd-analyze`, `systemd-analyze blame`, `systemd-analyze critical-chain`.
-- For each service and module, find the package that installed it (`oe-pkgdata-util find-path`, the rootfs manifest) and the variable that pulled the package in (`bitbake -g`, `bitbake -e`).
-- Decide what stays and why. Write the result as a table: name, purpose, who pulls it in, keep or remove.
-- Remove what is not needed, the Yocto way: `IMAGE_FEATURES`, `DISTRO_FEATURES`, `BAD_RECOMMENDATIONS` / `NO_RECOMMENDATIONS`, `PACKAGE_EXCLUDE`, `SYSTEMD_AUTO_ENABLE` or a systemd preset in a `.bbappend`. Replace `kernel-modules` (all modules) with an explicit list if that makes sense: after Lab 11 the image still installs 2224 modules, and 53 are loaded at boot.
-- Check the hardware that Lab 11 kept but did not test: a USB stick (`USB_STORAGE`), a USB-UART adapter (`USB_SERIAL_*`). Optionally drop more from `disable-unused.cfg` (bonding/team, PPP/SLIP, WireGuard were kept).
-
-**Done when:** every service and module that starts at boot is in the table with a reason, the unneeded ones are gone from the image, and the boot time before and after is recorded.
-
----
-
 ## Compressed kernel image: does it boot faster?
 
 **Goal:** find out whether a compressed kernel (`Image.gz`, `Image.lzo`, `Image.lz4`, `Image.lzma`) boots faster than the plain `Image` from the SD card and over TFTP, by measuring load and decompression time on the board, and keep the format that wins.
@@ -426,6 +408,73 @@ The "TI firmware and accelerators" lab installs TI's ready-made echo firmware. T
 
 ---
 
+## Kernel audit: who did what, file watches and configuration changes
+
+**Goal:** understand the Linux audit subsystem: which events the kernel records by itself and which ones user space sends, how rules on system calls and files work, and use it on the board: log who reads or changes a file, who changes the configuration and which programs are started, and read the results with `ausearch` and `aureport`. Ship `auditd` and our rules from the layer.
+
+**Background (checked 2026-12-07, Lab 17):**
+
+* The kernel has it: `CONFIG_AUDIT=y`, `CONFIG_AUDITSYSCALL=y` in `build/.config`. Audit starts disabled (`audit_enabled=0`, no `audit=` on the command line).
+* Without our choice journald turned audit on (`Audit=yes` by default, `journald-server.c:2468`, `journald-audit.c:544–549`). There is no `auditd`, so the kernel printed every record with `kauditd_printk_skb()` (`kernel/audit.c:540`) to the UART console and journald stored them too: `type=1334` (BPF programs loaded and unloaded by systemd for cgroup device control) and, at login, `1006 LOGIN` + `1300 SYSCALL` (`write` to `/proc/self/loginuid` by `systemd-executor`) + `1327 PROCTITLE`. A `1305 CONFIG_CHANGE` record is written only when audit is already on (`audit_do_config_change()`, `kernel/audit.c:402–417`). Lab 17 switches this off with `Audit=no` in a journald drop-in; this lab has to take that into account.
+* User space: no `auditd` in the image. The `audit` 4.0.2 recipe is in meta-oe, which we already use (`meta-openembedded/meta-oe/recipes-security/audit/audit_4.0.2.bb`). It builds the packages `auditd` (`auditd`, `auditctl`, `ausearch`, `aureport`, `augenrules`, `auditd.service`, `audit-rules.service`), `audispd-plugins` and `audit` (`libaudit`). Its default rules come from `rules/10-base-config.rules`.
+* Records sent by trusted programs (`USER_LOGIN`, `USER_AUTH`, `SERVICE_START`) are missing: systemd is built without audit (`-AUDIT`, `PACKAGECONFIG[audit]` follows `DISTRO_FEATURES`, `systemd_255.22.bb:80`, `:144`), and libpam has `PACKAGECONFIG ??= ""` (`libpam_1.5.3.bb:59–61`).
+* Storage: `/var/log` is on tmpfs (Lab 17), and the recipe creates `/var/log/audit` with tmpfiles (`audit-volatile.conf`). The audit log is lost at every reboot.
+* Processes started before audit is enabled have no audit context, so syscall rules do not see them. The kernel parameter `audit=1` (our `extlinux.conf` `APPEND`) enables audit from the start; `audit_backlog_limit=` sizes the queue for early boot.
+
+**Plan:**
+- Theory: where records come from (hooks in the kernel, filter lists `task` / `exit` / `user` / `exclude` / `filesystem`), the `kauditd` thread, `NETLINK_AUDIT` (unicast to the registered `auditd`, multicast to readers like journald, `printk` when nobody is registered). The record format: `type`, `audit(<time>:<serial>)`, and events made of several records (`SYSCALL`, `PATH`, `CWD`, `PROCTITLE`, `EOE`). `auid` and `ses` (the login UID that survives `su` / `sudo`), rule syntax, `-e 2` (rules locked until reboot), backlog, rate limit and the failure mode (`-f`), the cost of rules.
+- Add `auditd` to the image. Before starting it, trace the path of a record without `auditd` (console, journal); then start it and see where the records go (`/var/log/audit/audit.log`); `auditctl -s` (enabled, pid, backlog, lost).
+- Who sends what: kernel events (login, BPF, module loading, `CONFIG_CHANGE` when a rule changes) and user-space records (`auditctl -m`, PAM, systemd). Enable `audit` in `DISTRO_FEATURES` (systemd) and `PACKAGECONFIG:append:pn-libpam = " audit"`, rebuild, and compare the records of one login with and without.
+- File watches: writes and attribute changes (`-w /etc/passwd -p wa -k identity`, `-w /etc/systemd/ -p wa -k systemd-config`), reads of a secret file (`-p r`, e.g. a key under `/etc`), a change of our own service configuration.
+- Syscall rules: program start (`execve`), file deletion in a directory (`unlinkat` with `-F dir=`), signals (`kill`), module loading (`init_module`, `finit_module`), time changes (`settimeofday`, `clock_settime`, `adjtimex`), host name changes (`sethostname`).
+- Read the results: `ausearch -k <key> -i`, `aureport --summary`, `aureport -x` (programs), `aureport --login`. Go through one event field by field.
+- A debugging case: find which process changes or deletes a file when we do not know the process in advance, and compare with `strace` and `inotifywait`.
+- From the layer: a `.bbappend` to `audit` with our `/etc/audit/rules.d/*.rules` (loaded by `augenrules` at boot) and `auditd.conf` (log size and rotation, `space_left_action`); decide where the log lives (tmpfs or a persistent path, SD card wear); `audit=1` in `extlinux.conf`.
+- Cost: boot time and CPU load with a heavy rule (`execve` + `openat` for all users); lock the rules with `-e 2` and try to change them.
+- Optional: send records off the board (`audisp-remote` or the syslog plugin from `audispd-plugins`).
+
+**Done when:** `auditd` runs on the board from our image with rules installed by our layer; the lab shows records for a login, a file write, a file read, a program start and a configuration change, each found with `ausearch -k` and explained field by field; the login records with and without the `audit` distro feature are compared; the place of the audit log is decided and documented; the overhead of a heavy rule is measured.
+
+---
+
+## CPU frequency scaling and idle states on the J722S (BSP work)
+
+**Goal:** let Linux manage the power of the A53 cores on the BeagleY-AI: frequency scaling (cpufreq) and CPU idle states (cpuidle). Measure what each gives in current, temperature, fan level and latency, and carry the changes in our layer (a DT overlay or a kernel patch), not in meta-ti.
+
+**Background (checked 2026-12-07, Lab 17):**
+
+* All four A53 cores run at a fixed 1.2 GHz: `clk:135:0` … `clk:138:0` = `1200000000` in `clk_summary` (TI SCI clocks, owned by the Device Manager firmware on the WKUP R5F; Linux asks for a rate through `sci-clk`). `/sys/devices/system/cpu/cpufreq` is empty; cpuidle `current_driver` is `none`, there is no `cpu0/cpuidle`. In idle the cores only execute `WFI`: the clock stops, the power stays on.
+* The kernel has the drivers: `CONFIG_ARM_TI_CPUFREQ=y`, `CONFIG_CPUFREQ_DT=m`, `CONFIG_ARM_PSCI_CPUIDLE=y`, `CONFIG_ARM_PSCI_CPUIDLE_DOMAIN=y`, `CONFIG_HOTPLUG_CPU=y`.
+* The Device Tree description is missing: the CPU nodes of `k3-j722s.dtsi` have no `operating-points-v2` and no `cpu-idle-states`. The close relative AM62P has an OPP table (`k3-am62p5.dtsi:50`, `:104`, `compatible = "operating-points-v2-ti-cpu"`) checked against the efuse speed grade (`am62p5_efuse_xlate()` in `ti-cpufreq.c`). `ti-cpufreq.c` (`:494` and on) and the blocklist of `cpufreq-dt-platdev.c` (`:181–190`) list `ti,am625`, `am62a7`, `am62p5` and others, but not `ti,j722s`. So with only an OPP table in the DT, the generic `cpufreq-dt` would probably be used, without the speed grade check; to be verified.
+* Not checked yet: which voltage and frequency points the AM67A datasheet allows and whether the A53 supply on the BeagleY-AI (TPS65219 PMIC) can be scaled (if not, this is frequency scaling only); which PSCI idle states TF-A implements for the J722S (`plat/ti/k3`); what the TI SDK kernel (ti-linux 6.12) and the official images do for J722S.
+* Baseline from Lab 17 (2026-12-07; SD card, extlinux label `safe`, only USB-UART and power through a USB-C tester; an Ethernet cable alone adds ~100 mA). Removing busybox syslog and kernel audit in Lab 17 did not change the current.
+
+| State | V | A | W | °C (zone 0/1/2) |
+|---|---|---|---|---|
+| U-Boot prompt, 60 s | 5.12 | 0.55 | 2.84 | — |
+| Linux idle, ~3 min after login | 5.06 | 0.87 | 4.43 | 49.5 / 51.0 / 51.0 |
+| Linux 4×load, 60 s | 5.05 | 0.97 | 4.94 | 51.0 / 52.8 / 53.9 |
+
+* Linux idle draws 320 mA more than U-Boot, but full load adds only 100 mA: the cores are powered and clocked all the time, load adds only the dynamic part. In U-Boot one A53 core runs (Linux starts the other three through PSCI) and only the peripherals the loader touches are on.
+* The fan (`pwm-fan`, `k3-am67a-beagley-ai.dts:188–202`, thermal zone `main0` `:496–528`): trips 40 / 48 / 60 °C → levels 1 / 2 / 3 (PWM 75 / 125 / 175 of 255). Idle at ~50 °C is above 48 °C, so the fan runs at level 2 all the time: ~4400 rpm, **50–60 mA** (measured by unplugging it). Under load (53.9 °C) the level does not change. The tachometer gives ~148 interrupts per second on CPU0 (`irq/527-cooling` thread on `PREEMPT_RT`). Lower CPU power → below 48 °C → fan at level 1: a second saving.
+* Power domains on in idle (`pm_genpd_summary`): USB `f900000.usb` and `f920000.usb` with their PHYs, PCIe `f102000.pcie` (nothing connected), Ethernet `8000000.ethernet` (PHY DP83867, polled, `irq=POLL`), both MMC, three UARTs, the fan PWM `23020000.pwm`, and all three R5F subsystems (`78000000` WKUP, `79000000` MCU, `78400000` MAIN) although only the WKUP R5F runs (Device Manager, `attached`); the C7x DSPs are `offline`. Off: video codec, DSS, audio, most I2C, timers, watchdogs.
+* Other wake-ups in idle (`/proc/interrupts`, 13.9 s): `IPI0` rescheduling 2091 (CPU2: 1604), `arch_timer` 1081, `IPI5` 112, `mmc1` 39.
+* So of the 320 mA, the fan is ~55 mA; ~265 mA are the cores and the power domains, split not yet measured.
+
+**Plan:**
+- Theory: dynamic power (`P ≈ C·V²·f`) and leakage, OPPs, DVFS vs frequency scaling only; cpufreq policies and governors (`schedutil`, `ondemand`, `performance`, `powersave`, `userspace`); cpuidle: `WFI`, core and cluster power-down, PSCI `CPU_SUSPEND`, entry and exit latency, target residency, idle governors (`menu`, `teo`); the effect on PREEMPT_RT latency.
+- First, where the ~265 mA go, on the running board without a rebuild (same conditions as the baseline; wait 60 s after each change, record A, then undo it): `ip link set eth0 down` (PHY powered down); cores 1–3 offline with `echo 0 > /sys/devices/system/cpu/cpuN/online` (PSCI `CPU_OFF` powers the core down, unlike `WFI`: the upper bound of what idle states can save); then, if safe, unbinding the unused PCIe and USB controllers so genpd switches their domains off. Result: a table "what is off | A | Δ to idle".
+- Find what exists: the TI documentation (Processor SDK Linux for AM67, *Power Management*), the TI kernel tree for J722S OPPs and idle states, TF-A sources in our build for the K3 PSCI states, the official image on the board (`/sys/devices/system/cpu/cpufreq`, `cpuidle`).
+- Read the speed grade of our chip from the efuse, the way `ti-cpufreq` does for the AM62P, to know the allowed maximum frequency.
+- Prototype cpufreq: an OPP table for the A53 cores in an overlay (our `beagley-overlays`, Lab 15); if the SoC match is needed, a kernel patch for `ti-cpufreq.c` / `cpufreq-dt-platdev.c` through the `linux-bb.org` bbappend (`git format-patch`, Lab 16). Check with `scaling_available_frequencies`, `scaling_cur_freq` and `clk_summary`.
+- Measure: current, temperature and fan level in idle and under 4×load for each fixed OPP (`userspace` governor), then with `schedutil`; the time and energy of a fixed workload; boot time.
+- Idle states: if TF-A supports them, add `cpu-idle-states` (`arm,idle-state` with the PSCI parameters), check `/sys/devices/system/cpu/cpu0/cpuidle/state*/usage`, measure the idle current and `cyclictest` latency (see "PREEMPT_RT in our kernel").
+- Thermal: add the CPUs as a passive cooling device of the `main0` zone, so the frequency drops before the fan has to speed up.
+
+**Done when:** the idle current above U-Boot is split by source (fan, Ethernet PHY, cores, power domains); `/sys/devices/system/cpu/cpufreq/policy0` exists on our image with OPPs that match the speed grade of the chip, and the governor changes the frequency (seen in `scaling_cur_freq` and `clk_summary`); cpuidle either works with a state deeper than `WFI`, or the lab documents why not (firmware support); a table of current, temperature and fan level for each OPP and idle state against the Lab 17 baseline; all changes are in our layer.
+
+---
+
 # Learning path
 
 The plan goes from the foundation (what boots) to the build system on top of it (how Yocto builds it).
@@ -439,8 +488,8 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 | 5 | Vendor BSP (meta-ti) | Lab 6 (`k3r5`) | Layer map: BSP, distro and the vendor images; Reading the vendor BSP |
 | 6 | System updates | | System updates; then A/B updates |
 | — | Developer tools | Lab 7 (devtool), Lab 8 (SDK) | Kernel bugs and how to find them |
-| — | Kernel and security | Lab 5, Lab 11, Lab 12, Lab 16 | Updating the kernel version; TrustZone and OP-TEE; FIT images and verified boot; OpenSSH |
-| — | Image content and hardware enablement | | Boot-time services audit; TI firmware and accelerators |
+| — | Kernel and security | Lab 5, Lab 11, Lab 12, Lab 16 | Updating the kernel version; TrustZone and OP-TEE; FIT images and verified boot; OpenSSH; Kernel audit |
+| — | Image content and hardware enablement | Lab 17 | TI firmware and accelerators; CPU frequency scaling and idle states |
 | — | Real time: Linux and the R5F cores | | PREEMPT_RT in our kernel; Zephyr on the R5F real-time core |
 | — | Networking | Lab 13 | |
 

@@ -1,7 +1,11 @@
 {
   // Don't put inotify watches on the Yocto build tree (~475k directories)
   "files.watcherExclude": {
-    "**/build/**": true
+    "**/build/**": true,
+    "poky": true,
+    "meta-openembedded": true,
+    "meta-arm": true,
+    "meta-ti": true
   },
   // Optional: hide git-ignored dirs from Explorer
   "explorer.excludeGitIgnore": false,
