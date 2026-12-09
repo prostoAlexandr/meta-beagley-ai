@@ -1,24 +1,16 @@
 MENU TITLE BeagleY-AI network boot (TFTP + NFS)
 TIMEOUT 50
-DEFAULT tftp-nfs
+DEFAULT tftp-nfs-beagley
 
-LABEL tftp-nfs
+LABEL tftp-nfs-beagley
     MENU LABEL Kernel+DTB over TFTP, rootfs over NFS
     KERNEL beagley/Image
     FDT beagley/k3-am67a-beagley-ai.dtb
+    FDTOVERLAYS beagley/devicetree/k3-am67a-beagley-ai-leds-monitor.dtbo beagley/devicetree/k3-am67a-beagley-ai-lcd1602.dtbo beagley/devicetree/k3-am67a-beagley-ai-cpufreq.dtbo
     APPEND console=ttyS2,115200n8 root=/dev/nfs rw nfsroot=10.42.0.1:/nfs,nfsvers=3,tcp ip=10.42.0.100::10.42.0.1:255.255.255.0:beagley-custom:eth0:off
 
-LABEL tftp-nfs-i2c400
-    MENU LABEL Same + overlay i2c1-400000
+LABEL tftp-nfs-safe
+    MENU LABEL No overlays
     KERNEL beagley/Image
     FDT beagley/k3-am67a-beagley-ai.dtb
-    FDTOVERLAYS beagley/k3-am67a-beagley-ai-i2c1-400000.dtbo
     APPEND console=ttyS2,115200n8 root=/dev/nfs rw nfsroot=10.42.0.1:/nfs,nfsvers=3,tcp ip=10.42.0.100::10.42.0.1:255.255.255.0:beagley-custom:eth0:off
-
-LABEL tftp-nfs-custom
-    MENU LABEL Same + our overlays (leds-monitor, lcd1602)
-    KERNEL beagley/Image
-    FDT beagley/k3-am67a-beagley-ai.dtb
-    FDTOVERLAYS beagley/devicetree/k3-am67a-beagley-ai-leds-monitor.dtbo beagley/devicetree/k3-am67a-beagley-ai-lcd1602.dtbo
-    APPEND console=ttyS2,115200n8 root=/dev/nfs rw nfsroot=10.42.0.1:/nfs,nfsvers=3,tcp ip=10.42.0.100::10.42.0.1:255.255.255.0:beagley-custom:eth0:off
-

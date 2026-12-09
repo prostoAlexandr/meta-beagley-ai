@@ -13,6 +13,7 @@ IMAGE_INSTALL:append = "\
     ninvaders \
     usb-gadget-network \
     lcd1602-marquee \
+    power-watcher \
 "
 
 IMAGE_FEATURES += " debug-tweaks"

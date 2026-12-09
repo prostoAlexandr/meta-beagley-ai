@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+/*
+ * BeagleY-AI: A53 frequency scaling with the generic cpufreq-dt driver.
+ * The J722S speed grade is not in the eFuse, so no opp-supported-hw:
+ * without ti-cpufreq such OPPs would be dropped (drivers/opp/of.c).
+ * VDD_CORE comes from a separate TPS62872 buck, fixed at 0.85 V (speed
+ * grade K): frequency scaling only.
+ */
+#include <dt-bindings/thermal/thermal.h>
+/dts-v1/;
+/plugin/;
+
+&{/chosen} {
+	overlays {
+		k3-am67a-beagley-ai-cpufreq.layer = __TIMESTAMP__;
+	};
+};
+
+&{/} {
+	a53_opp_table: opp-table {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-200000000 {
+			opp-hz = /bits/ 64 <200000000>;
+			clock-latency-ns = <6000000>;
+		};
+
+		opp-400000000 {
+			opp-hz = /bits/ 64 <400000000>;
+			clock-latency-ns = <6000000>;
+		};
+
+		opp-600000000 {
+			opp-hz = /bits/ 64 <600000000>;
+			clock-latency-ns = <6000000>;
+		};
+
+		opp-800000000 {
+			opp-hz = /bits/ 64 <800000000>;
+			clock-latency-ns = <6000000>;
+		};
+
+		opp-1000000000 {
+			opp-hz = /bits/ 64 <1000000000>;
+			clock-latency-ns = <6000000>;
+		};
+
+		opp-1250000000 {
+			opp-hz = /bits/ 64 <1250000000>;
+			clock-latency-ns = <6000000>;
+			opp-suspend;
+		};
+
+		/* speed grade K (VDD_CORE 0.85 V) only */
+		opp-1400000000 {
+			opp-hz = /bits/ 64 <1400000000>;
+			clock-latency-ns = <6000000>;
+		};
+	};
+};
+
+&{/cpus/cpu@0} {
+	operating-points-v2 = <&a53_opp_table>;
+	#cooling-cells = <2>;
+};
+
+&{/cpus/cpu@1} {
+	operating-points-v2 = <&a53_opp_table>;
+	#cooling-cells = <2>;
+};
+
+&{/cpus/cpu@2} {
+	operating-points-v2 = <&a53_opp_table>;
+	#cooling-cells = <2>;
+};
+
+&{/cpus/cpu@3} {
+	operating-points-v2 = <&a53_opp_table>;
+	#cooling-cells = <2>;
+};
+
+&{/thermal-zones/main0-thermal} {
+	trips {
+		main0_passive: trip-passive {
+			temperature = <95000>;
+			hysteresis = <2000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map-cpu {
+			trip = <&main0_passive>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+					 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+					 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+					 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};

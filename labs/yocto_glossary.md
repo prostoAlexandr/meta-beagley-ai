@@ -96,7 +96,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 
 | Variable | What it is for | How we use it |
 |---|---|---|
-| `IMAGE_INSTALL` | Packages installed into the rootfs | `:append` with `dropbear`, `openssh-sftp-server`, `kernel-modules`, `ninvaders`, `usb-gadget-network` (Lab 13), `lcd1602-marquee` (Lab 16: the meta-package that pulls our module; `kernel-modules` pulls only the kernel recipe's modules) |
+| `IMAGE_INSTALL` | Packages installed into the rootfs | `:append` with `dropbear`, `openssh-sftp-server`, `kernel-modules`, `ninvaders`, `usb-gadget-network` (Lab 13), `lcd1602-marquee` (Lab 16: the meta-package that pulls our module; `kernel-modules` pulls only the kernel recipe's modules), `power-watcher` (Lab 18) |
 | `IMAGE_FEATURES` | Named feature sets of the image | `debug-tweaks`: root login without a password |
 | `IMAGE_OVERHEAD_FACTOR` | Multiplier for the rootfs size when the ext4 image/partition is created | Poky default; a smaller rootfs gives a smaller partition (Lab 11) |
 
@@ -148,6 +148,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `bindir` | `/usr/bin` | install path of `ninvaders` and `usb-gadget-network` |
 | `systemd_system_unitdir` | `/usr/lib/systemd/system`, where packages install systemd units | `usb-gadget-network.service` (Lab 13) |
 | `systemd_unitdir` | `/usr/lib/systemd` | `${systemd_unitdir}/network/70-usb-gadget.network`: networkd configuration shipped by a package (Lab 13); `${systemd_unitdir}/journald.conf.d/10-beagley.conf` from the `systemd-conf` bbappend (Lab 17) |
+| `ROOT_HOME` | Home directory of root in the image: `/home/root` (`bitbake.conf:87`), `/root` with systemd (`init-manager-systemd.inc:9`) | `${D}${ROOT_HOME}/scripts/power-watcher` → `/root/scripts/power-watcher` (Lab 18) |
 | `DEPLOYDIR` | Output directory of `do_deploy`, copied to `DEPLOY_DIR_IMAGE` | `extlinux-conf` deploys `extlinux.conf` and `uEnv.txt` (Lab 14) there |
 | `DEPLOY_DIR_IMAGE` | Where images, bootloaders, kernel and DTBs are deployed | `build/deploy-ti/images/beagley-custom/`; wic builds the FAT partition from it |
 
@@ -161,11 +162,11 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `CC` | Cross compiler with sysroot and machine flags | passed to the nInvaders Makefile; `$CC` from the SDK (Lab 8) |
 | `CFLAGS` / `LDFLAGS` | Compiler and linker flags | `CFLAGS:append = " -std=gnu17 -fcommon"` fixes old C code |
 | `EXTRA_OEMAKE` | Extra arguments for `make` in `oe_runmake` | overrides the hard-coded `CC=gcc` and `CFLAGS` of the nInvaders Makefile; `module.bbclass` adds `KERNEL_SRC=${STAGING_KERNEL_DIR}` (Lab 16) |
-| `PACKAGE_ARCH` | Architecture of the produced package: which devices it is valid for and who may share it from sstate (`all`, `TUNE_PKGARCH`, `MACHINE_ARCH`) | `${MACHINE_ARCH}` for `extlinux-conf` (board-specific file); set by `module-base.bbclass:27` for kernel modules: a module fits one machine's kernel (Lab 16) |
+| `PACKAGE_ARCH` | Architecture of the produced package: which devices it is valid for and who may share it from sstate (`all`, `TUNE_PKGARCH`, `MACHINE_ARCH`) | `${MACHINE_ARCH}` for `extlinux-conf` (board-specific file); set by `module-base.bbclass:27` for kernel modules: a module fits one machine's kernel (Lab 16); `all` from `inherit allarch` for the `power-watcher` shell script, shown as `noarch` in the rpm manifest (Lab 18) |
 | `RPROVIDES` | Extra runtime names a package answers to | `kernel-module-lcd1602-marquee` added by `kernel-module-split.bbclass` to the versioned module package; not written in our recipe (Lab 16) |
 | `RDEPENDS` | Runtime dependencies of a package | the empty meta-package `lcd1602-marquee` `RDEPENDS` on `kernel-module-lcd1602-marquee-6.12.57-beagley-ti` (Lab 16) |
 | `RRECOMMENDS` | Weak runtime dependencies: installed if available, skipped without an error if empty or excluded | `packagegroup-core-boot` recommends `${VIRTUAL-RUNTIME_base-utils-syslog}`; checked with `bitbake -e` after emptying the variable (Lab 17) |
-| `FILES` | Which installed files go into which package; a file in `${D}` that no package takes fails QA with `installed-vs-shipped` | `FILES:${PN} += "${systemd_unitdir}/network"` in `usb-gadget-network` (Lab 13) |
+| `FILES` | Which installed files go into which package; a file in `${D}` that no package takes fails QA with `installed-vs-shipped` | `FILES:${PN} += "${systemd_unitdir}/network"` in `usb-gadget-network` (Lab 13); `FILES:${PN} = "${ROOT_HOME}/scripts/power-watcher"` (Lab 18: the home of root is in no default `FILES`) |
 
 ---
 
@@ -178,6 +179,7 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `inherit systemd` | `systemd.bbclass`: packages the units listed in `SYSTEMD_SERVICE` and enables them in the rootfs | `usb-gadget-network` (Lab 13) |
 | `SYSTEMD_SERVICE` | Units of a package handled by `systemd.bbclass` | `SYSTEMD_SERVICE:${PN} = "usb-gadget-network.service"` |
 | `SYSTEMD_AUTO_ENABLE` | `enable` (default) or `disable`: whether `systemctl enable` runs for the units at `do_rootfs` | `enable`: creates the symlink in `usb-gadget.target.wants/` from `WantedBy=` |
+| `inherit allarch` | `allarch.bbclass`: the recipe produces architecture-independent packages (`PACKAGE_ARCH = "all"`), built once for every machine | `power-watcher`: a shell script (Lab 18) |
 | `do_rootfs` | Image task that installs the packages into the rootfs and runs their offline post-install steps | `systemctl enable` of our unit runs here; `bitbake <recipe>` alone does not update the rootfs tarball (Lab 13) |
 | `addtask` | Add a task to the task graph | `addtask deploy after do_compile before do_build` |
 | `do_image_wic[depends]` | Extra dependency of the wic image task | `+= "extlinux-conf:do_deploy beagley-overlays:do_deploy"`: neither is an image package; without it the recipe is not built and the `IMAGE_BOOT_FILES` glob silently matches nothing (Lab 15) |
@@ -206,6 +208,9 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `CONFIG_USB_DWC3_DUAL_ROLE`, `CONFIG_USB_ROLE_SWITCH` | DWC3 host and device support, USB role switch class | from `bb.org_defconfig`; with `usb-role-switch` in the DTS the USB-C port starts in the `device` role (Lab 13) |
 | `CONFIG_ROOT_NFS`, `CONFIG_IP_PNP` | Root filesystem over NFS, kernel IP configuration | built in; needed for NFS root (Lab 2, the `nfs` label of Lab 13) |
 | `CONFIG_VFAT_FS` | FAT filesystem | built in; mounts `/boot/firmware` (Lab 10) |
+| `CONFIG_CPUFREQ_DT` / `CONFIG_CPUFREQ_DT_PLATDEV` | Generic cpufreq driver for CPUs with an OPP table in the DT / creates its device when CPU 0 has `operating-points-v2` | `=m` / `=y` in our kernel (not set by our fragments); bound by our cpufreq overlay, `ti,j722s` is in no TI list (Lab 18) |
+| `CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE` | Default cpufreq governor (a Kconfig `choice`; `cpufreq.default_governor=` overrides it at boot) | kept: `performance` won over `schedutil` on our RT kernel (Lab 18) |
+| `CONFIG_CPU_FREQ_THERMAL` / `CONFIG_THERMAL_EMULATION` | CPUs as a cooling device (`cpufreq-cpuN`) / writable `emul_temp` in a thermal zone | both `=y`; passive trip at 95 °C tested with fake temperatures (Lab 18) |
 
 ---
 
@@ -231,18 +236,21 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 
 | Name | What it is for | How we use it |
 |---|---|---|
-| `KERNEL_INCLUDE` | `devicetree.bbclass`: kernel include paths for `cpp` and `dtc` (`#include <dt-bindings/...>`); non-empty adds a dependency on `virtual/kernel:do_configure` | default in `beagley-overlays`; why its first build re-ran the kernel unpack and configure |
+| `KERNEL_INCLUDE` | `devicetree.bbclass`: kernel include paths for `cpp` and `dtc` (`#include <dt-bindings/...>`); non-empty adds a dependency on `virtual/kernel:do_configure` | default in `beagley-overlays`; why its first build re-ran the kernel unpack and configure; `#include <dt-bindings/thermal/thermal.h>` for `THERMAL_NO_LIMIT` in the cpufreq overlay (Lab 18) |
 | `DTC_FLAGS` / `DTC_OFLAGS` | `devicetree.bbclass` flags of `dtc`: common / overlays only (`DTC_BFLAGS` for full DTBs) | defaults: `-R 8 -b 0` and `-p 0 -@ -H epapr` |
 | `DT_FILES` | `devicetree.bbclass`: which sources to build; empty = every `.dts` and every `/plugin/` file in `DT_FILES_PATH` (`${S}`) | not set: both `.dtso` are built |
 | `/plugin/;` | Marks a DT source as an overlay; `dtc` generates `__fixups__` | both overlays; `devicetree.bbclass` detects overlays by this line |
 | `&label { }` / `&{/path} { }` | Short overlay syntax: a fragment with `target` + `__fixups__` / with `target-path` | `&mcu_i2c0` (LCD1602), `&{/leds}`, `&{/chosen}` |
 | `__symbols__` | Label → path table, generated by `dtc -@` | resolves `&mcu_i2c0`; the overlay's own label `lcd1602` is added to it at apply time |
-| `__fixups__` | Where to write the phandle of each external label (`<node>:<property>:<offset>`) | `mcu_i2c0 = "/fragment@1:target:0"` |
+| `__fixups__` | Where to write the phandle of each external label (`<node>:<property>:<offset>`) | `mcu_i2c0 = "/fragment@1:target:0"`; `cpu0`…`cpu3` in `cooling-device` of the cpufreq overlay: a phandle inside a value needs a label, a path works only as a target (Lab 18) |
 | `/chosen/overlays` + `__TIMESTAMP__` | BeagleBoard.org convention: each overlay adds a property named after itself, valued with the source file mtime (`cpp` macro) | markers `k3-am67a-beagley-ai-*.layer`, seen in `/proc/device-tree/chosen/overlays/` |
 | `linux,default-trigger` | Initial trigger of an LED | `mmc1` for `led-0` (`PWR`), `activity` for `led-1` (`ACT`) |
 | `label` / `function` / `color` (LEDs) | Name of an LED in `/sys/class/leds/`: `label` wins, else `<color>:<function>` | `PWR` / `ACT` from `k3-am67a-beagley-ai-pinmux.dtsi` |
 | `#address-cells` / `#size-cells` | Cells of the children's `reg`; `dtc` cannot see the parent of an overlay node and assumes 2 / 1 | repeated as `1` / `0` under `&mcu_i2c0` |
 | `status` | `"okay"` (default when absent) / `"disabled"` | not set on the new `lcd1602@27` node |
+| `operating-points-v2` / `opp-table` | OPP table of a CPU: `opp-hz`, `clock-latency-ns`; `opp-shared` = one policy for all CPUs that point to it; `opp-suspend` = frequency for system suspend | `a53_opp_table` 200 MHz … 1.4 GHz in `k3-am67a-beagley-ai-cpufreq.dtso`, without `opp-supported-hw` (Lab 18) |
+| `#cooling-cells` | Makes a node a cooling device; the two cells of a reference are its min and max state | `<2>` on `cpu@0`…`cpu@3` (Lab 18) |
+| `trips` / `cooling-maps` | Trip points of a thermal zone (`temperature`, `hysteresis`, `type`: `active`, `passive`, `critical`) and which cooling devices serve them (`trip`, `cooling-device = <&dev min max>`, `THERMAL_NO_LIMIT`) | `trip-passive` 95 °C / 2 °C and `map-cpu` added to `main0-thermal` (Lab 18) |
 
 ---
 
@@ -286,10 +294,10 @@ To see the final value of any variable and where it was set, use `bitbake-getvar
 | `autoload` | Whether `dhcp` also downloads the boot file by TFTP | `no` before `dhcp` (Lab 14) |
 | `bootfile` | Boot file name; its directory is the base for relative PXE menu paths | not set: menu paths start at the TFTP root, `pxe get` prints `Config file '<NULL>' found` (Lab 14) |
 | `MENU TITLE` | Enables the interactive boot menu | `BeagleY-AI boot menu`; `BeagleY-AI network boot (TFTP + NFS)` in the PXE menu (Lab 14) |
-| `TIMEOUT` / `DEFAULT` | Menu timeout (tenths of a second) / default label | `30` / `beagley`; PXE menu `50` / `tftp-nfs` (Lab 14) |
-| `LABEL` / `MENU LABEL` | Boot entry and its menu text | `beagley`, `safe`, `nfs` (Lab 13); `tftp-nfs`, `tftp-nfs-i2c400` in the PXE menu (Lab 14) |
+| `TIMEOUT` / `DEFAULT` | Menu timeout (tenths of a second) / default label | `30` / `beagley`; PXE menu `50` / `tftp-nfs-beagley` (Lab 18); a `DEFAULT` that names no label prints `Missing default:` and the first label boots by chance |
+| `LABEL` / `MENU LABEL` | Boot entry and its menu text | `beagley`, `safe`, `nfs` (Lab 13); `tftp-nfs-beagley`, `tftp-nfs-safe` in the PXE menu (Lab 18) |
 | `KERNEL` / `FDT` / `APPEND` | Kernel, DTB and kernel command line | `../Image`, `../dtb/ti/k3-am67a-beagley-ai.dtb`, `root=/dev/mmcblk1p2 ...`; `beagley/Image` relative to the TFTP root in the PXE menu (Lab 14) |
-| `FDTOVERLAYS` | Space-separated `.dtbo` list applied to the DTB | `tftp-nfs-i2c400` in the PXE menu (Lab 14); label `beagley`: our two overlays from `../dtb/beagley-overlays/`, kernel overlays from `../dtb/overlays/` (Lab 15) |
+| `FDTOVERLAYS` | Space-separated `.dtbo` list applied to the DTB | label `beagley`: our overlays from `../dtb/beagley-overlays/` (`leds-monitor`, `lcd1602`, Lab 15; `cpufreq`, Lab 18), kernel overlays from `../dtb/overlays/`; PXE `tftp-nfs-beagley`: the same three from `beagley/devicetree/` (Lab 18) |
 | `root=/dev/nfs`, `nfsroot=`, `ip=` | Kernel command line for an NFS root: server and path, static IP (`<client>:<server>:<gw>:<mask>:<host>:<dev>:off`) | `APPEND` of the `nfs` label; the `<server>` field is empty because `systemd-network-generator` reads it as `<peer>` (Lab 13) |
 
 ---

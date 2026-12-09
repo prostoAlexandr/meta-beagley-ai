@@ -1,0 +1,28 @@
+#!/bin/sh
+# power-watcher: one status line of the A53 cpufreq policy, temperatures and fan.
+# Usage: power-watcher [interval_s] - without an argument prints one line.
+mount | grep -q debugfs || mount -t debugfs none /sys/kernel/debug
+
+line() {
+	p=/sys/devices/system/cpu/cpufreq/policy0
+	gov=$(cat $p/scaling_governor 2>/dev/null || echo none)
+	cur=$(cat $p/scaling_cur_freq 2>/dev/null || echo -)
+	max=$(cat $p/scaling_max_freq 2>/dev/null || echo -)
+	clk=$(awk '$1 == "clk:135:0" { print $5; exit }' /sys/kernel/debug/clk/clk_summary)
+	t=$(cat /sys/class/thermal/thermal_zone[0-2]/temp | tr '\n' ' ')
+	fan=-
+	for c in /sys/class/thermal/cooling_device*; do
+		[ "$(cat $c/type)" = pwm-fan ] && fan=$(cat $c/cur_state)
+	done
+	rpm=$(cat /sys/class/hwmon/hwmon*/fan1_input 2>/dev/null)
+	echo "$(date +%T) gov=$gov cur=$cur max=$max clk135=$clk temp=$t fan=$fan rpm=$rpm"
+}
+
+if [ -z "$1" ]; then
+	line
+	exit 0
+fi
+while :; do
+	line
+	sleep "$1"
+done

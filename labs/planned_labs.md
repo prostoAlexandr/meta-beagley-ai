@@ -96,11 +96,31 @@ Draft overlay, from the binding example (`0` = `GPIO_ACTIVE_HIGH`):
 * **Off:** `KASAN`, `UBSAN`, `KCSAN`, `DEBUG_KMEMLEAK`, `PROVE_LOCKING` (lockdep), `DEBUG_ATOMIC_SLEEP`, `KGDB`, `LKDTM`; `DEBUG_INFO_NONE=y` (no DWARF: no source lines in `faddr2line` / gdb, and the `-dbg` package of `lcd1602-marquee` was empty); `PANIC_ON_OOPS` off and `PANIC_TIMEOUT=0` (after a panic the board hangs, no reboot).
 * **Arch notes:** arm64 supports KASAN generic and software tags (`HAVE_ARCH_KASAN_SW_TAGS`); `HAVE_ARCH_KASAN_HW_TAGS` and `ARM64_MTE=y` are only kernel support: the Cortex-A53 (ARMv8.0) has no MTE, which needs ARMv8.5. KMSAN (uninitialized memory) is x86-only. `RANDOMIZE_BASE=y` (KASLR) moves the kernel addresses at every boot: `nokaslr` for gdb.
 * **Not checked yet:** whether the BeagleY-AI exposes JTAG for OpenOCD; whether a `ramoops` reserved-memory region exists in our DTB (pstore needs one, probably through an overlay of our `beagley-overlays`).
+* **A real bug to look at (found in Lab 18, 2026-12-09):** unbinding the USB1 controller crashes the kernel. Reproduce on the board (base DTB, label `safe`): `echo f920000.usb > /sys/bus/platform/drivers/cdns3-ti/unbind`. The xHCI child `xhci-hcd.5.auto` and the onboard hub (`onboard-usb-dev 1-1`, `2-1`) are removed, then a worker crashes:
+
+```text
+Unable to handle kernel paging request at virtual address 000000e664f74e88
+Internal error: Oops: 0000000096000004 [#1] PREEMPT_RT SMP
+CPU: 0 UID: 0 PID: 667 Comm: kworker/0:4 Not tainted 6.12.57-beagley-ti #1
+Workqueue: device_link_wq device_link_release_fn
+pc : kfree+0x60/0x3b0
+lr : platform_device_release+0x2c/0x68
+Call trace:
+ kfree+0x60/0x3b0
+ platform_device_release+0x2c/0x68
+ device_release+0x3c/0xa0
+ kobject_cleanup+0x4c/0x180
+ kobject_put+0x80/0xc0
+ device_link_release_fn+0x54/0xd8
+```
+
+  The deferred release of a device link drops the last reference to a platform device, and `kfree()` gets a pointer that is not a kernel address (`0x000000e6…`): the device memory was already freed or overwritten, so a use-after-free or a double free in the `cdns3-ti` remove path together with device links (probably those of `onboard-usb-dev`). Not a bug report: a real example for reading an oops (a crash in a worker thread, far from the code that caused it) and for KASAN, which should print the stacks of the allocation and of the first free.
 
 **Plan:**
 - Yocto side first: a debug kernel without changing the normal one. A `debug.cfg` fragment (`DEBUG_INFO_DWARF5`, `GDB_SCRIPTS`, `KASAN` generic, `UBSAN`, `DEBUG_KMEMLEAK`, `PROVE_LOCKING`, `DEBUG_ATOMIC_SLEEP`, `LKDTM=m`, `KGDB`, `KGDB_SERIAL_CONSOLE`, `KGDB_KDB`) enabled only from a kas overlay file (`kas-project.yml:kas-debug.yml`), with its own `CONFIG_LOCALVERSION` (`-beagley-dbg`): KASAN changes the module ABI without changing `vermagic` otherwise, so modules of the normal kernel must refuse to load. Check every option in `build/.config` (Lab 11). Compare `Image` size, boot time and free memory with the normal kernel; boot it over TFTP + NFS with its own rootfs (Lab 14).
 - Read an oops: inject a NULL dereference in `lcd1602_probe()`. Parts of the message (`Unable to handle kernel NULL pointer dereference at virtual address ...`, `pc : lcd1602_probe+0x.../0x... [lcd1602_marquee]`, `lr`, registers, `Call trace:`, `Tainted: ... O` for an out-of-tree module); what happens to the udev worker and to `modprobe`; `scripts/faddr2line` and `scripts/decode_stacktrace.sh` with the `.ko` / `vmlinux` from the build tree, before and after `DEBUG_INFO`.
 - Debug by printing, the obvious way first: `pr_info` / `dev_info` around the bug, log levels and `dmesg -n`, then `pr_debug` / `dev_dbg` switched on at run time with dynamic debug (`/sys/kernel/debug/dynamic_debug/control`, `dyndbg=` for a module), `trace_printk` and the ftrace `function_graph` tracer on our driver's functions, a kprobe event on `lcd1602_write` without changing the code. When printing changes the timing and hides the bug.
+- The real bug: reproduce the `cdns3-ti` unbind oops (Background) on the normal kernel, then on the debug kernel with KASAN; compare the two reports and find which code frees the device first.
 - Memory bugs with sanitizers: out-of-bounds on `marquee_buf`, use-after-free (`kfree` then access), double free, a leak in `probe()` — with KASAN (report format: access type, allocation and free stacks, shadow memory), with KFENCE on the normal kernel (`kfence.sample_interval=100`, sampling, why it is fit for production), with `slub_debug=FZPU`, and kmemleak (`/sys/kernel/debug/kmemleak`). UBSAN for undefined behaviour (shift, signed overflow, array index).
 - Locking and context bugs: `msleep()` under a spinlock (`BUG: sleeping function called from invalid context`, `DEBUG_ATOMIC_SLEEP`), the driver mutex taken twice or in the wrong order (lockdep report), an endless loop with preemption off in the marquee work (soft lockup), a task blocked forever (hung task, 120 s).
 - Panic: `echo c > /proc/sysrq-trigger`, `panic_on_oops=1`, `panic=10` for an automatic reboot; keep the log across the reboot with pstore / ramoops (reserved-memory node, `/sys/fs/pstore/`), the hardware watchdog resetting a hung board. Optional: kdump (`crashkernel=`, `kexec-tools`, `makedumpfile`, `crash`) and why it costs more.
@@ -352,6 +372,7 @@ The kernel is also tied to our two config fragments (a renamed or removed option
   - **GPU:** add the Rogue driver and user-space libraries, check `/dev/dri` and a simple OpenGL ES test.
   - **Wi-Fi:** add `meta-ti-extras` to `kas-project.yml` (and `kas-project.lock.yml`), install the CC33xx firmware and tools, connect to a network.
   - **NPU:** run a TIDL inference example and compare it with a CPU-only run.
+- Heat and power under accelerator load (from Lab 18): the A53 cores add at most ~0.5 W, but the DSP / NPU and the GPU may heat the SoC much more. Watch `/root/scripts/power-watcher 2` (frequency cap, temperatures, fan level) and the current during the tests; with the fan the 95 °C passive trip of `main0` (CPU throttling) will most likely not be reached, without the fan it may.
 
 **Done when:** for each of DSP / NPU, GPU and Wi-Fi it is either working on our image with a test that proves it, or documented why it is not (license, missing layer, SDK version mismatch).
 
@@ -400,7 +421,8 @@ The "TI firmware and accelerators" lab installs TI's ready-made echo firmware. T
 - Add the tools to the image: `rt-tests` (`cyclictest`, `hackbench`, `pi_stress`, `signaltest`) from `poky/meta/recipes-rt/`, `stress-ng`, `util-linux` `chrt` / `taskset`. Look at `core-image-rt` in poky for reference.
 - Measure: `cyclictest -m -p 90 -i 1000 -h 400 -D 10m` on an idle system, then under load (`stress-ng` on CPU and memory, `hackbench`, network traffic with `iperf3`, SD card I/O). Record min / avg / max latency and a histogram.
 - Compare with a non-RT kernel: build the same kernel with `CONFIG_PREEMPT=y` or `CONFIG_PREEMPT_NONE=y` (a config fragment, Lab 11), boot it from a second `extlinux.conf` label, and repeat the same measurements. Also compare throughput (`hackbench`, `iperf3`).
-- Tuning and its effect: `isolcpus=`, `nohz_full=`, `rcu_nocbs=` in `extlinux.conf` for one isolated A53 core, `irqaffinity=`, CPU idle (`/sys/devices/system/cpu/cpu*/cpuidle`) and cpufreq governor (`performance`), `mlockall()` in the test program. Measure each step.
+- Tuning and its effect: `isolcpus=`, `nohz_full=`, `rcu_nocbs=` in `extlinux.conf` for one isolated A53 core, `irqaffinity=`, `mlockall()` in the test program. Measure each step. (Lab 18: there is no cpuidle driver, the firmware has no PSCI `CPU_SUSPEND`; cpufreq works and `performance` at 1.4 GHz is the default.)
+- cpufreq governor and latency (from Lab 18): on our RT kernel `schedutil` jumps to the maximum on every RT wake-up (`effective_cpu_util()`, `kernel/sched/fair.c:8275–8280`, `CONFIG_UCLAMP_TASK` off) and changes the frequency ~80 times per second in idle, each change 3 TI SCI messages to the Device Manager (declared latency 6 ms). Run `cyclictest` with `performance` and with `schedutil`; then build with `CONFIG_UCLAMP_TASK=y` and set `sysctl kernel.sched_util_clamp_min_rt_default=0` (RT tasks no longer force the maximum), and repeat. Also look at the fan tachometer: ~148 interrupts per second on CPU0, handled by the FIFO thread `irq/527-cooling` (the name is cut to 15 characters).
 - Find the sources of latency peaks: `rtla timerlat` / `rtla osnoise` or the ftrace tracers (enable them with a fragment if they are missing).
 - Practical test: a small `SCHED_FIFO` program that toggles a GPIO of the 40-pin header with `libgpiod` at a fixed period; measure the jitter with a logic analyzer on the RT and non-RT kernels, and later against the R5F firmware.
 
@@ -437,44 +459,6 @@ The "TI firmware and accelerators" lab installs TI's ready-made echo firmware. T
 
 ---
 
-## CPU frequency scaling and idle states on the J722S (BSP work)
-
-**Goal:** let Linux manage the power of the A53 cores on the BeagleY-AI: frequency scaling (cpufreq) and CPU idle states (cpuidle). Measure what each gives in current, temperature, fan level and latency, and carry the changes in our layer (a DT overlay or a kernel patch), not in meta-ti.
-
-**Background (checked 2026-12-07, Lab 17):**
-
-* All four A53 cores run at a fixed 1.2 GHz: `clk:135:0` … `clk:138:0` = `1200000000` in `clk_summary` (TI SCI clocks, owned by the Device Manager firmware on the WKUP R5F; Linux asks for a rate through `sci-clk`). `/sys/devices/system/cpu/cpufreq` is empty; cpuidle `current_driver` is `none`, there is no `cpu0/cpuidle`. In idle the cores only execute `WFI`: the clock stops, the power stays on.
-* The kernel has the drivers: `CONFIG_ARM_TI_CPUFREQ=y`, `CONFIG_CPUFREQ_DT=m`, `CONFIG_ARM_PSCI_CPUIDLE=y`, `CONFIG_ARM_PSCI_CPUIDLE_DOMAIN=y`, `CONFIG_HOTPLUG_CPU=y`.
-* The Device Tree description is missing: the CPU nodes of `k3-j722s.dtsi` have no `operating-points-v2` and no `cpu-idle-states`. The close relative AM62P has an OPP table (`k3-am62p5.dtsi:50`, `:104`, `compatible = "operating-points-v2-ti-cpu"`) checked against the efuse speed grade (`am62p5_efuse_xlate()` in `ti-cpufreq.c`). `ti-cpufreq.c` (`:494` and on) and the blocklist of `cpufreq-dt-platdev.c` (`:181–190`) list `ti,am625`, `am62a7`, `am62p5` and others, but not `ti,j722s`. So with only an OPP table in the DT, the generic `cpufreq-dt` would probably be used, without the speed grade check; to be verified.
-* Not checked yet: which voltage and frequency points the AM67A datasheet allows and whether the A53 supply on the BeagleY-AI (TPS65219 PMIC) can be scaled (if not, this is frequency scaling only); which PSCI idle states TF-A implements for the J722S (`plat/ti/k3`); what the TI SDK kernel (ti-linux 6.12) and the official images do for J722S.
-* Baseline from Lab 17 (2026-12-07; SD card, extlinux label `safe`, only USB-UART and power through a USB-C tester; an Ethernet cable alone adds ~100 mA). Removing busybox syslog and kernel audit in Lab 17 did not change the current.
-
-| State | V | A | W | °C (zone 0/1/2) |
-|---|---|---|---|---|
-| U-Boot prompt, 60 s | 5.12 | 0.55 | 2.84 | — |
-| Linux idle, ~3 min after login | 5.06 | 0.87 | 4.43 | 49.5 / 51.0 / 51.0 |
-| Linux 4×load, 60 s | 5.05 | 0.97 | 4.94 | 51.0 / 52.8 / 53.9 |
-
-* Linux idle draws 320 mA more than U-Boot, but full load adds only 100 mA: the cores are powered and clocked all the time, load adds only the dynamic part. In U-Boot one A53 core runs (Linux starts the other three through PSCI) and only the peripherals the loader touches are on.
-* The fan (`pwm-fan`, `k3-am67a-beagley-ai.dts:188–202`, thermal zone `main0` `:496–528`): trips 40 / 48 / 60 °C → levels 1 / 2 / 3 (PWM 75 / 125 / 175 of 255). Idle at ~50 °C is above 48 °C, so the fan runs at level 2 all the time: ~4400 rpm, **50–60 mA** (measured by unplugging it). Under load (53.9 °C) the level does not change. The tachometer gives ~148 interrupts per second on CPU0 (`irq/527-cooling` thread on `PREEMPT_RT`). Lower CPU power → below 48 °C → fan at level 1: a second saving.
-* Power domains on in idle (`pm_genpd_summary`): USB `f900000.usb` and `f920000.usb` with their PHYs, PCIe `f102000.pcie` (nothing connected), Ethernet `8000000.ethernet` (PHY DP83867, polled, `irq=POLL`), both MMC, three UARTs, the fan PWM `23020000.pwm`, and all three R5F subsystems (`78000000` WKUP, `79000000` MCU, `78400000` MAIN) although only the WKUP R5F runs (Device Manager, `attached`); the C7x DSPs are `offline`. Off: video codec, DSS, audio, most I2C, timers, watchdogs.
-* Other wake-ups in idle (`/proc/interrupts`, 13.9 s): `IPI0` rescheduling 2091 (CPU2: 1604), `arch_timer` 1081, `IPI5` 112, `mmc1` 39.
-* So of the 320 mA, the fan is ~55 mA; ~265 mA are the cores and the power domains, split not yet measured.
-
-**Plan:**
-- Theory: dynamic power (`P ≈ C·V²·f`) and leakage, OPPs, DVFS vs frequency scaling only; cpufreq policies and governors (`schedutil`, `ondemand`, `performance`, `powersave`, `userspace`); cpuidle: `WFI`, core and cluster power-down, PSCI `CPU_SUSPEND`, entry and exit latency, target residency, idle governors (`menu`, `teo`); the effect on PREEMPT_RT latency.
-- First, where the ~265 mA go, on the running board without a rebuild (same conditions as the baseline; wait 60 s after each change, record A, then undo it): `ip link set eth0 down` (PHY powered down); cores 1–3 offline with `echo 0 > /sys/devices/system/cpu/cpuN/online` (PSCI `CPU_OFF` powers the core down, unlike `WFI`: the upper bound of what idle states can save); then, if safe, unbinding the unused PCIe and USB controllers so genpd switches their domains off. Result: a table "what is off | A | Δ to idle".
-- Find what exists: the TI documentation (Processor SDK Linux for AM67, *Power Management*), the TI kernel tree for J722S OPPs and idle states, TF-A sources in our build for the K3 PSCI states, the official image on the board (`/sys/devices/system/cpu/cpufreq`, `cpuidle`).
-- Read the speed grade of our chip from the efuse, the way `ti-cpufreq` does for the AM62P, to know the allowed maximum frequency.
-- Prototype cpufreq: an OPP table for the A53 cores in an overlay (our `beagley-overlays`, Lab 15); if the SoC match is needed, a kernel patch for `ti-cpufreq.c` / `cpufreq-dt-platdev.c` through the `linux-bb.org` bbappend (`git format-patch`, Lab 16). Check with `scaling_available_frequencies`, `scaling_cur_freq` and `clk_summary`.
-- Measure: current, temperature and fan level in idle and under 4×load for each fixed OPP (`userspace` governor), then with `schedutil`; the time and energy of a fixed workload; boot time.
-- Idle states: if TF-A supports them, add `cpu-idle-states` (`arm,idle-state` with the PSCI parameters), check `/sys/devices/system/cpu/cpu0/cpuidle/state*/usage`, measure the idle current and `cyclictest` latency (see "PREEMPT_RT in our kernel").
-- Thermal: add the CPUs as a passive cooling device of the `main0` zone, so the frequency drops before the fan has to speed up.
-
-**Done when:** the idle current above U-Boot is split by source (fan, Ethernet PHY, cores, power domains); `/sys/devices/system/cpu/cpufreq/policy0` exists on our image with OPPs that match the speed grade of the chip, and the governor changes the frequency (seen in `scaling_cur_freq` and `clk_summary`); cpuidle either works with a state deeper than `WFI`, or the lab documents why not (firmware support); a table of current, temperature and fan level for each OPP and idle state against the Lab 17 baseline; all changes are in our layer.
-
----
-
 # Learning path
 
 The plan goes from the foundation (what boots) to the build system on top of it (how Yocto builds it).
@@ -489,7 +473,7 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 | 6 | System updates | | System updates; then A/B updates |
 | — | Developer tools | Lab 7 (devtool), Lab 8 (SDK) | Kernel bugs and how to find them |
 | — | Kernel and security | Lab 5, Lab 11, Lab 12, Lab 16 | Updating the kernel version; TrustZone and OP-TEE; FIT images and verified boot; OpenSSH; Kernel audit |
-| — | Image content and hardware enablement | Lab 17 | TI firmware and accelerators; CPU frequency scaling and idle states |
+| — | Image content and hardware enablement | Lab 17, Lab 18 | TI firmware and accelerators |
 | — | Real time: Linux and the R5F cores | | PREEMPT_RT in our kernel; Zephyr on the R5F real-time core |
 | — | Networking | Lab 13 | |
 

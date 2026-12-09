@@ -9,6 +9,7 @@ inherit devicetree
 SRC_URI = " \
     file://k3-am67a-beagley-ai-leds-monitor.dtso \
     file://k3-am67a-beagley-ai-lcd1602.dtso \
+    file://k3-am67a-beagley-ai-cpufreq.dtso \
 "
 
 # devicetree.bbclass defaults to "^$" (no machine): the overlays target our board
