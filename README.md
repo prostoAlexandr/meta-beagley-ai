@@ -141,7 +141,7 @@ All branches are **scarthgap** (Yocto 5.0 LTS). Exact commits are in `kas-projec
 
 | Repository | URL | Layers |
 |---|---|---|
-| poky | https://git.yoctoproject.org/poky | `meta`, `meta-poky`, `meta-yocto-bsp` |
+| poky | https://git.yoctoproject.org/poky | `meta`, `meta-poky` |
 | meta-openembedded | https://git.openembedded.org/meta-openembedded | `meta-oe` |
 | meta-arm | https://git.yoctoproject.org/meta-arm | `meta-arm`, `meta-arm-toolchain` |
 | meta-ti | https://git.yoctoproject.org/meta-ti | `meta-ti-bsp`, `meta-beagle` |

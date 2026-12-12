@@ -166,40 +166,15 @@ Call trace:
 
 ---
 
-## Layer map: BSP, distro and the vendor images
-
-**Goal:** know for every layer in `kas-project.yml` why it is there, what it gives our image and who maintains it. Find out which layers and distro the official images are built from, so it is clear why our build does not behave like them out of the box.
-
-**Background:** the layers in `kas-project.yml` were picked at the start of the project from suggestions, without checking why each one is needed. Our image is BSP only: `meta-ti-bsp` and `meta-beagle` give the machine, kernel, U-Boot and firmware, but no distro policy (what runs at boot, how the USB port or the network is set up, which demos and SDK parts are installed). The two official images on disk are different products:
-
-* `beagley-ai-debian-13.6-iot-v7.1-k3-arm64-...img.xz` (BeagleBoard.org) is **Debian, not Yocto**. The board-specific user space (for example the USB gadget network) comes from Debian packages, not from any Yocto layer.
-* `beagley-ai-edge-ai-11.00.00.08-2025-09-06.img.xz` (TI Edge AI SDK) is Yocto, but with the TI distro **Arago**, not poky. Strings in the image show `Arago 2025.01`, package feeds `.../arago-master/prod/j722s-evm/...` and `Kernel fitImage for Arago/6.12.17+git/j722s-evm`. So it is built for `MACHINE = j722s-evm` (the TI EVM) with the TI kernel 6.12, not `linux-bb.org`, and the BeagleY-AI is enabled through overlays (`k3-am67a-beagley-ai-edgeai-apps.dtbo`, `k3-am67a-beagley-ai-csi0-imx219.dtbo`). The distro and SDK layers (Arago, the TI SDK and Edge AI layers) are not in our `kas-project.yml`.
-
-What is already known from the `layer.conf` files: `meta-beagley-ai` → `meta-ti-bsp`, `meta-beagle`; `meta-beagle` → `meta-ti-bsp`; `meta-ti-bsp` → `core`, `meta-arm` (and recommends `openembedded-layer`, used through `BBFILES_DYNAMIC`); `meta-arm` → `arm-toolchain`. `meta-yocto-bsp` (the poky reference boards) may not be needed at all. `meta-ti-extras` is not used: it has the CC33xx Wi-Fi firmware and an old USB gadget recipe for the BeagleBone (`gadget-init`, `COMPATIBLE_MACHINE = "(ti33x)"`).
-
-**Plan:**
-- Inventory: `bitbake-layers show-layers`; for each layer write down the repository, the maintainer (`README`, `MAINTAINERS`), `LAYERDEPENDS`, `LAYERRECOMMENDS`, `BBFILES_DYNAMIC`, and draw the dependency graph. Classify each layer: core, distro, SoC vendor BSP, board BSP, software collection, proprietary firmware.
-- What each layer really gives us: `bitbake-layers show-recipes`, `show-appends`, `show-overlayed`; for the packages of the image manifest, find the recipe (`oe-pkgdata-util lookup-recipe`) and its file (`bitbake -e <recipe> | grep ^FILE=`). Remove a suspected unused layer (`meta-yocto-bsp`, `meta-oe`) and check with `bitbake -p` and an image build what breaks.
-- The layer ecosystem: the OpenEmbedded Layer Index (layers.openembedded.org): find a recipe across all layers (`cc33xx-fw`, the gadget setup), check the branch compatibility. What "Yocto Project Compatible" means and `yocto-check-layer`.
-- How TI assembles its SDK: TI's `oe-layersetup` tool and its config files for the Processor SDK and the Edge AI SDK (scarthgap / 11.x). List their layers and commits and compare with ours. Read the Arago distro config (`DISTRO_FEATURES`, init manager, package format) and the image recipes and packagegroups of the SDK image.
-- The official images: on the board (or loop-mounted read-only on the host) record `/etc/os-release`, `uname -a`, `/proc/device-tree/compatible`, the boot files (`uEnv.txt` / `extlinux.conf`), the package list (`opkg list-installed` on Arago, `dpkg -l` on Debian), and find which package sets up the USB gadget network (`opkg search` / `dpkg -S` on the file of its systemd unit or script).
-- Comparison table: feature (USB gadget network, Wi-Fi, GPU, C7x / NPU, camera overlays, kernel, init, package manager) × image (ours, TI Arago Edge AI, BeagleBoard.org Debian) → where it comes from (layer + recipe, or Debian package).
-- Decide for each missing feature, without implementing it here: add a layer, take a recipe into our layer, or write our own. The firmware and accelerator part goes to "TI firmware and accelerators".
-- Optional: build TI's own image with `oe-layersetup` in a separate directory (hours and tens of GB) and compare.
-
-**Done when:** for every layer in `kas-project.yml` there is a line with its role, source and what it gives our image (and unused layers are removed or justified), there is a dependency graph, and the comparison table explains for each feature of the official images which layer or package provides it and why our image does not have it.
-
----
-
 ## Reading the vendor BSP (meta-ti)
 
 **Goal:** understand what meta-ti sets up for the BeagleY-AI, instead of treating it as magic.
 
-**Background:** the `k3r5` multiconfig (Lab 6), `TI_COMMON_DEPLOY` / `deploy-ti` (Lab 1), the `efi` machine feature and the WKS selection (Lab 10) all come from meta-ti include files.
+**Background:** the `k3r5` multiconfig (Lab 6), `TI_COMMON_DEPLOY` / `deploy-ti` (Lab 1), the `efi` machine feature and the WKS selection (Lab 10) all come from meta-ti include files. Lab 19 showed why the BSP profile matters: the TI Edge AI image runs TI's kernel (it is a `j722s-evm` build), and its GPU driver package is tied to one kernel version; meta-ti `wrynose` / `master` splits the board into `beagley-ai-ti` (TI BSP) and `beagley-ai` (`beagley-ai-ti` + `beagle-bsp.inc`, see "Updating the kernel version").
 
 **Plan:**
 - Read the chain `beagley-ai.conf` → `j722s.inc` → `k3.inc` → `ti-soc.inc` → `ti-bsp.inc` → `beagle-bsp.inc` and write down every variable that affects boot, kernel and deploy.
-- `TI_PREFERRED_BSP` and the multi-BSP mechanism (`bsp-bb_org-6_12` overrides): what changes if you switch to the TI kernel.
+- `TI_PREFERRED_BSP` and the multi-BSP mechanism (`bsp-bb_org-6_12` overrides): what changes if you switch to the TI kernel. Write down the providers and versions for `bb_org-6_12` and `ti-6_12` side by side (kernel, U-Boot, `virtual/gpudriver`, Mesa), and read the `wrynose` pair `beagley-ai-ti.conf` / `beagley-ai.conf` (`git -C meta-ti show origin/master:meta-beagle/conf/machine/beagley-ai-ti.conf`, commit `cb50cbab`). This table is the input of two later choices: the kernel path of "Updating the kernel version" (paths A and C) and the kernel the NPU stack needs ("NPU", the TI Edge AI SDK is built against TI's kernel).
 - `conf/multiconfig/k3r5.conf` and how `tiboot3.bin` is built in `tmp-k3r5`.
 - Compare with the TI Processor SDK documentation for AM67 and the boot ROM chapter of the J722S TRM.
 
@@ -219,6 +194,7 @@ What is already known from the `layer.conf` files: `meta-beagley-ai` → `meta-t
 - Add `package-management` to `IMAGE_FEATURES`, pick the package format (`PACKAGE_CLASSES`) and serve a package feed from the host.
 - Update a simple package (for example `ninvaders`) on the board from the feed.
 - Make the kernel and DTB packages land where U-Boot reads them: for example install them into `/boot/firmware`, or post-install them onto the FAT partition. Remove the duplicate copy.
+- Compare with the TI Edge AI image (Lab 19, Step 5): its FAT has only the bootloaders and `uEnv.txt`; U-Boot loads `Image` and the DTB straight from the ext4 partition (`bootpart=1:2`, `bootdir=/boot`, `get_kern_mmc=load mmc ${bootpart} ${loadaddr} ${bootdir}/${name_kern}`), without bootstd, so the kernel package in `/boot` is the one that boots and there is no copy. Decide whether a `uEnv.txt` / boot script that does the same (keeping extlinux and the `safe` label) is simpler than putting the packages on FAT.
 - Optional follow-up: look at full-image A/B updates (SWUpdate, RAUC, Mender).
 
 **Done when:** after a kernel package update on the board, `uname -a` shows the new kernel after a reboot, and there is only one copy of the kernel and DTBs.
@@ -233,6 +209,7 @@ What is already known from the `layer.conf` files: `meta-beagley-ai` → `meta-t
 
 * **Our kernel is TI's kernel plus BeagleBoard.org patches.** `linux-bb.org` 6.12.57, branch `v6.12.57-ti-arm64-r64` of `github.com/beagleboard/linux`, is TI's `ti-linux-6.12.y` (TI SDK 11.02.13, with the stable `v6.12.57` merged) plus about 30 BeagleBoard.org commits: the board DTS and 32 BeagleY-AI overlays (BeagleBoard-DeviceTrees), `bb.org_defconfig`, wireless-regdb, `tps65219` (PMIC) backports, crypto fixes from 6.12.84, and drivers we do not use (Coral `gasket`, imx708 camera, `mspm0`, overlay configfs, binder/ashmem). The newest branch there is `r65`; there is no 6.18 branch.
 * **meta-ti `scarthgap`** (our branch): only 6.6 and 6.12, for `linux-bb.org` and TI's `linux-ti-staging`.
+* **BeagleBoard.org Debian already runs 7.1 on this board** (Lab 19): `bbb.io-kernel-7.1-k3`, `7.1.4-arm64-k3-r14`, with `ti/k3-am67a-beagley-ai.dtb` and the overlays on FAT, and an open GPU stack (`powervr-firmware`, Mesa 26). Its image (`beagley-ai-debian-13.6-iot-v7.1-k3-arm64-2026-07-24-8gb.img.xz`) is a reference for what a newer kernel enables on the BeagleY-AI: boot it and save the same reference as for 6.12.
 * **meta-ti `wrynose` / `master`** (newer Yocto releases, `LAYERSERIES_COMPAT` `whinlatter wrynose`): the same board has two machines. `beagley-ai-ti.conf` describes the board (`j722s.inc`, U-Boot `am67a_beagley_ai_a53_defconfig`, all `ti/k3-am67a*` DTBs) and uses TI's BSP: `linux-ti-staging` **6.18.63** and `u-boot-ti-staging` 2026.01. `beagley-ai.conf` = `beagley-ai-ti.conf` + `beagle-bsp.inc`, and stays on `linux-bb.org` **6.12**. So a Yocto update alone does not bring 6.18.
 * **The Device Tree comes with the kernel source, so it changes with the kernel.** Mainline v6.18 `k3-am67a-beagley-ai.dts` has 402 lines and no BeagleY-AI overlays; it enables only Ethernet, the console UART, the PMIC I2C, the SD card and GPIO1. Our bb.org DTS (946 lines) also enables USB, PCIe, Wi-Fi/Bluetooth (CC33xx on `sdhci2`), HDMI (`dss1`), audio (`mcasp1`), the fan (`cooling-maps`), I2C1/GPIO0 of the 40-pin header and more UARTs. What TI's own 6.18 tree adds for the BeagleY-AI is **not checked yet** (git.ti.com was not reachable).
 * **A newer Yocto release breaks our layer:** files from `SRC_URI` are unpacked into `UNPACKDIR`, not `WORKDIR` (meta-ti `wrynose` already uses `S = "${UNPACKDIR}/..."`). We hard-code `${WORKDIR}` in `linux-bb.org_%.bbappend` (both fragments) and in `extlinux-conf_1.0.bb`.
@@ -276,6 +253,22 @@ The kernel is also tied to our two config fragments (a renamed or removed option
 - Check `ssh`, `scp` and `sftp` from the host, and `devtool deploy-target`.
 
 **Done when:** the rootfs manifest contains OpenSSH and no Dropbear, and `ssh`, `scp` (without `-O`) and `sftp` work.
+
+---
+
+## Making our layer Yocto Project Compatible
+
+**Goal:** restructure our layer so that it passes `yocto-check-layer`, and learn the rules behind the "Yocto Project Compatible" mark: why a BSP, a distro and software must live in separate layers.
+
+**Background** (Lab 19, Step 3): `yocto-check-layer` refuses `meta-beagley-ai` before any test: `Can't be DISTRO and BSP type at the same time. Both conf/distro and conf/machine folders were found.` (`_detect_layer()`, `poky/scripts/lib/checklayer/__init__.py:94–122`). A compatible BSP layer must not change the build unless its machine is selected (`test_signatures`, `test_bsp_no_set_machine`), and a distro layer must not depend on one board. Two more checks would fail today: `test_patches_upstream_status`, because `recipes-kernel/linux/files/0001-mfd-tps65219-resume-the-I2C-controller-before-power-off.patch` has no `Upstream-Status` header (AGENTS.md asks for it), and `test_readme`, which wants the words "maintainer" and "patch" and an e-mail address in the README. The tool needs a clean build directory (Lab 19: `oe-init-build-env /work/build/check-layer`, `-n --no-auto-dependency`; in the kas build directory it adds layers twice and leaves `bblayers.conf` modified).
+
+**Plan:**
+- Sort what we have: machine (`beagley-custom`, `beagley-custom-k3r5`) and its bbappends (kernel, fragments, U-Boot, overlays, `extlinux-conf`) → BSP; `beagley-distro` and the `base-files` / `systemd-conf` bbappends → distro; the image and the applications (`ninvaders`, `lcd1602-marquee`, `power-watcher`, `usb-gadget-network`) → software. Decide where each recipe goes and why (for example, is `usb-gadget-network` board or distro policy?).
+- Split into layers inside this repository (for example `meta-beagley-ai-bsp`, `meta-beagley-ai-distro`, and the image in one of them or a third), each with its own `conf/layer.conf`, collection, `LAYERDEPENDS`; update `kas-project.yml`, `README.md`, AGENTS.md.
+- Add `Upstream-Status` to the kernel patch, a maintainer and "where to send patches" section to the README.
+- Run `yocto-check-layer` on each new layer in a clean build directory, fix what fails, and check that the image did not change (manifest and the `Sstate summary`, as in Lab 19, Step 2).
+
+**Done when:** every new layer passes `yocto-check-layer` (`PASS`), the image builds from the split layers with the same manifest, and the repository documents which layer holds what.
 
 ---
 
@@ -353,28 +346,141 @@ The kernel is also tied to our two config fragments (a renamed or removed option
 
 ---
 
-## TI firmware and accelerators: C7x DSP / MMA (NPU), GPU, Wi-Fi
+## Series: TI firmware and accelerators (overview, not a lab)
 
-**Goal:** find out why the hardware blocks that work in the TI Edge AI SDK image do not work in our firmware, and enable them in our image.
+The hardware blocks that work in the TI Edge AI SDK image (C7x DSP / MMA "NPU", GPU, Wi-Fi) do not work in our image. The kernel side mostly exists already: the image has `kernel-module-ti-k3-dsp-remoteproc`, `kernel-module-ti-k3-r5-remoteproc` and `kernel-module-cc33xx-sdio`. What is missing is the **firmware and the user-space parts**, which are partly proprietary (TI licenses). Each block is a separate lab, one at a time:
 
-**Background:** the kernel side mostly exists already. The image has `kernel-module-ti-k3-dsp-remoteproc`, `kernel-module-ti-k3-r5-remoteproc` and `kernel-module-cc33xx-sdio`, and the kernel has `CONFIG_DRM_POWERVR=m`. What is missing is the **firmware and the user-space parts**, which are partly proprietary (TI licenses) and come from other layers:
+| Order | Lab | Where the recipes are | Depends on |
+|---|---|---|---|
+| 0 | Lab 19: Layer map: BSP, distro and the vendor images (done) | — | — |
+| 1 | TI remote cores: C7x and R5F firmware through remoteproc | `meta-ti-bsp` | Lab 19 |
+| 2 | GPU: the PowerVR Rogue driver from TI | `meta-ti-bsp` | Lab 19 |
+| 3 | Wi-Fi: the CC33xx module through meta-ti-extras | `meta-ti-extras` (same `meta-ti` repository) | Lab 19 |
+| 4 | NPU: inference on the C7x + MMA (TIDL) | TI Edge AI SDK layers, not in `meta-ti` | Lab 19, remote cores, "Reading the vendor BSP" |
 
-* **C7x DSP with the MMA deep learning accelerator ("NPU"):** firmware for the remote cores (`/lib/firmware/j722s-c71_0-fw`, already listed in the U-Boot `rproc_fw_binaries` variable) from `ti-rtos-fw` in `meta-ti-bsp`, and the AI stack (TIDL, TIOVX, the vision apps firmware) from the TI Edge AI SDK layers.
-* **GPU (IMG Rogue):** `ti-img-rogue-driver` and `ti-img-rogue-umlibs` in `meta-ti-bsp` (`PREFERRED_PROVIDER_virtual/gpudriver` in `j722s.inc`).
-* **Wi-Fi (CC33xx, the BeagleY-AI BM3301 module):** `cc33xx-fw`, `cc33conf` and `cc33xx-target-scripts` are in **`meta-ti-extras`**, which is not in our `kas-project.yml` yet.
+Labs 1–3 do not depend on each other. Common to all of them:
+
+* **Reference:** Lab 19 (Step 6) booted the official image `beagley-ai-edge-ai-11.00.00.08` and recorded `lsmod`, `/lib/firmware`, `/sys/class/remoteproc/*/state`, RPMsg devices and `dmesg` for remoteproc, GPU and Wi-Fi next to the same snapshot of our image; the findings are in the Background of each lab below. Each lab starts by repeating its part of the snapshot (`snap.sh` in Lab 19).
+* **Licenses:** for each new recipe check `LICENSE` and `LICENSE_FLAGS` and what our distro has to accept to build and ship it (`TI-TFL`, `TI-TSPA`).
+* **Optional: build the TI image ourselves.** Build the Edge AI image with TI's `oe-layersetup` (config of Lab 19, Step 6; clone in `/data/Beagley_ai/ti-oe-layersetup`) in a separate directory and compare it with the official one. Hours of build and tens of GB; worth it only if a lab of the series gets stuck on "how exactly does TI build recipe X", most likely the NPU lab.
+* **Heat and power** (from Lab 18): the A53 cores add at most ~0.5 W, but the DSP / NPU and the GPU may heat the SoC much more. Watch `/root/scripts/power-watcher 2` (frequency cap, temperatures, fan level) and the current during the tests; with the fan the 95 °C passive trip of `main0` (CPU throttling) will most likely not be reached, without the fan it may.
+
+---
+
+## TI remote cores: C7x and R5F firmware through remoteproc
+
+**Goal:** install TI's ready-made firmware for the remote cores (the two C7x DSPs, the MCU and MAIN R5F) from `meta-ti-bsp`, start the cores from Linux through remoteproc and exchange messages with them over RPMsg. These are the first proprietary binaries in our image, so the lab also covers how Yocto handles their license.
+
+**Background:** the J722S has, next to the four A53 cores, two C7x DSPs (each with an MMA) and three R5F cores. The WKUP R5F runs the Device Manager firmware and is not free (Lab 6, see "Zephyr on the R5F real-time core"). What is known (checked 2026-12-10):
+
+* The kernel side is there: `ti_k3_dsp_remoteproc`, `ti_k3_r5_remoteproc` and the RPMsg modules (details in the Zephyr entry). `k3-j722s-ti-ipc-firmware.dtsi` reserves memory for the cores (`c7x_0_dma_memory_region` at `0xa3000000`, `c7x_0_memory_region` at `0xa3100000`, `c7x_1_*` at `0xa4000000` / `0xa4100000`) and their mailboxes (`mbox_c7x_0`, ...).
+* U-Boot's `rproc_fw_binaries` variable already names `/lib/firmware/j722s-c71_0-fw`, but the file is not in our rootfs.
+* `meta-ti-bsp/recipes-bsp/ti-rtos-fw/ti-rtos-echo-test-fw.bb` (`LICENSE = "TI-TFL"`, `COMPATIBLE_MACHINE = "k3"`): for `j722s`, `IPC_FW_LIST:j722s` installs the echo test firmware for `MCU_2_0`, `MCU_3_0`, `C7X_1`, `C7X_2` into `/lib/firmware/ti-ipc/j722s/` and gives them the names the kernel loads through `update-alternatives` (`ALTERNATIVE:${PN}:<soc>`). It also has a signing step (`secure-binary-image.sh`, `TI_SECURE_DEV_PKG`) for HS devices.
+* User space: `meta-ti-bsp/recipes-ti/ipc/` has `ti-rpmsg-char` (a library over `/dev/rpmsg*`) and `ti-rpmsg-char-examples` (`rpmsg_char_simple`).
+* **Seen on the board in Lab 19 (Step 6):** on our image the four free cores are `offline` (`configured ... for remoteproc mode`, `request_firmware failed: -2`), but the WKUP R5F (`78000000.r5f`, TI's Device Manager firmware) is `attached` and already offers an RPMsg channel, `rpmsg-client-sample` on `virtio0`: a first channel to a remote core without any firmware of ours. On the TI Edge AI image U-Boot starts C7x 0/1 and the MAIN R5F before Linux (`dorprocboot=1` in `uEnv.txt`, `boot_rprocs`, `rproc_fw_binaries`), and Linux attaches to them (`configured DSP for IPC-only mode`, state `attached`); each offers `ti.ipc4.ping-pong` and `rpmsg_chrdev`. The MCU R5F stays `offline` there: `j722s-mcu-r5f0_0-fw` is not in the image.
 
 **Plan:**
-- Compare with the official image: boot `beagley-ai-edge-ai-11.00.00.08` (already on disk) and record `lsmod`, `/lib/firmware`, `ls /sys/class/remoteproc/*/state`, `dmesg` for remoteproc, GPU and Wi-Fi. Do the same on our image.
-- From the difference, list the missing packages and find their recipes and layers (`meta-ti-bsp`, `meta-ti-extras`, TI Edge AI / Processor SDK layers such as `meta-edgeai`).
-- Check the licenses (`LICENSE`, `LICENSE_FLAGS`) and what has to be accepted in our distro to build them.
-- Enable one block at a time:
-  - **Remote cores:** install the C7x / R5 firmware and start a core through `/sys/class/remoteproc` (echo test first, then the AI firmware).
-  - **GPU:** add the Rogue driver and user-space libraries, check `/dev/dri` and a simple OpenGL ES test.
-  - **Wi-Fi:** add `meta-ti-extras` to `kas-project.yml` (and `kas-project.lock.yml`), install the CC33xx firmware and tools, connect to a network.
-  - **NPU:** run a TIDL inference example and compare it with a CPU-only run.
-- Heat and power under accelerator load (from Lab 18): the A53 cores add at most ~0.5 W, but the DSP / NPU and the GPU may heat the SoC much more. Watch `/root/scripts/power-watcher 2` (frequency cap, temperatures, fan level) and the current during the tests; with the fan the 95 °C passive trip of `main0` (CPU throttling) will most likely not be reached, without the fan it may.
+- Before any change, on our image: `ls /sys/class/remoteproc/`, `cat /sys/class/remoteproc/remoteproc*/{name,state,firmware}`, `dmesg | grep -i -E 'remoteproc|rproc|c7x|r5f'`. Map each `remoteprocN` to a core and the firmware name it waits for.
+- Read `ti-rtos-echo-test-fw.bb`: `PLAT_SFX`, `IPC_FW_LIST:j722s`, `do_install`, the `ALTERNATIVE` names for `j722s`, the signing step and whether it applies to our `HS-FS` SoC. `bitbake -e ti-rtos-echo-test-fw` for the final values.
+- License: what `TI-TFL` means for building and shipping, whether `LICENSE_FLAGS` or `LICENSE_FLAGS_ACCEPTED` is involved; check `build/tmp/deploy/licenses/` after the build.
+- Add `ti-rtos-echo-test-fw` and `ti-rpmsg-char-examples` to the image recipe, build the image, check the manifest and `/lib/firmware` in the rootfs.
+- First talk to the channel that already exists: what the Device Manager's `rpmsg-client-sample` endpoint answers (the kernel sample client `CONFIG_SAMPLE_RPMSG_CLIENT`, or `rpmsg_char` + `/dev/rpmsg*`).
+- On the board: who starts which core at boot (the kernel at probe, or U-Boot through `rproc_fw_binaries` with Linux attaching in IPC-only mode, as the TI image does); `echo stop` / `echo start`, the trace buffer in `/sys/kernel/debug/remoteproc/remoteprocN/trace0`.
+- RPMsg: the channels the firmware announces (`dmesg`, `/sys/bus/rpmsg/devices/`), run `rpmsg_char_simple` against each core and read the round-trip time.
+- Swap a firmware by hand (`echo <name> > .../firmware`) to see how the AI firmware of the NPU lab will be loaded.
 
-**Done when:** for each of DSP / NPU, GPU and Wi-Fi it is either working on our image with a test that proves it, or documented why it is not (license, missing layer, SDK version mismatch).
+**Done when:** the echo test firmware runs on both C7x and on the MCU and MAIN R5F cores from our image, started at boot; a Linux program exchanges messages with each core over RPMsg; for each file in `/lib/firmware` it is known which recipe installs it and under which license.
+
+---
+
+## GPU: the PowerVR Rogue driver from TI
+
+**Goal:** enable the IMG BXS-4-64 GPU of the AM67A with TI's out-of-tree kernel driver and the proprietary user-space libraries, and prove with an OpenGL ES test that rendering runs on the GPU and not on the CPU.
+
+**Background** (checked 2026-12-10):
+
+* The DT node is `gpu: gpu@fd80000` in `k3-am62p-j722s-common-main.dtsi`, `compatible = "ti,am62p-pvr", "img,pvr-bxs64"`.
+* Our kernel has `CONFIG_DRM_POWERVR=m`, the upstream driver (`drivers/gpu/drm/imagination`), but in our 6.12 tree its match table has only `img,img-axe` (`pvr_drv.c:1477`), so it does not bind to this GPU. The driver comes from TI as an out-of-tree module: `meta-ti-bsp/recipes-bsp/powervr-drivers/ti-img-rogue-driver_25.2.6850647.bb` (`inherit module`, `DEPENDS = "virtual/kernel"`, `PROVIDES = "virtual/gpudriver"`, branch `linuxws/scarthgap/k6.12/${PV}`, `LICENSE = "MIT | GPL-2.0-only"`).
+* Our BSP is supported: `j722s.inc` sets `PREFERRED_PROVIDER_virtual/gpudriver ?= "${BSP_ROGUE_DRIVER_PROVIDER}"`, and `meta-beagle/conf/machine/include/beagle-bsp.inc` sets for `bsp-bb_org-6_12` the provider `ti-img-rogue-driver`, version `25%`, and `BSP_MESA_PVR_VERSION = "24%"`.
+* User space: `ti-img-rogue-umlibs` (binaries, `LICENSE = "TI-TFL"`, packages `libgles*-rogue`, `libvk-rogue`, `libopencl-rogue`, `${PN}-tools`) and `mesa-pvr` (`mesa-pvr.inc` sets `PREFERRED_PROVIDER_virtual/{mesa,egl,libgles1,libgles2,libgles3,libgbm,libgl,libglx} ?= "mesa-pvr"`).
+* Our image has no display stack; the test has to work headless (render to an offscreen buffer) unless a display is connected.
+* **The official images are no reference here** (Lab 19, Step 6): on the TI Edge AI image the GPU does not work either. `ti-img-rogue-driver` 24.2 and `ti-img-rogue-umlibs` are installed, but no driver is bound to `fd80000.gpu` and `pvrsrvkm` is not loaded: the package depends on `kernel-module-pvrsrvkm-6.12.17-ti-...`, while the image boots a `6.12.33` kernel put in after the build. `/dev/dri/card0` on both images is the display controller `tidss`, not the GPU; there is no `renderD*`.
+* **A second path, the open driver:** the BeagleBoard.org Debian image has no `ti-img-rogue-*`, but `powervr-firmware`, Mesa 26 (`mesa-libgallium`, `libegl-mesa0`) and a 7.1 kernel, so it probably uses the upstream `powervr` driver, which in 7.1 may know `img,pvr-bxs64` (not checked on the board).
+
+**Plan:**
+- Before: on the board `ls -l /sys/bus/platform/devices/fd80000.gpu/` (no `driver` link), `modinfo powervr | grep alias`, `ls /dev/dri`. Explain why `powervr` stays unbound.
+- Compare the two paths before building: boot the Debian image and record `lsmod | grep -i pvr`, the `driver` link of `fd80000.gpu`, `ls /dev/dri`, `dmesg | grep -i pvr`, `eglinfo` (which renderer); check in the kernel source when `img,pvr-bxs64` entered `drivers/gpu/drm/imagination/pvr_drv.c`. If the open driver works on 7.1, choose between TI's driver on our 6.12 kernel now and the open driver after "Updating the kernel version", and write down why.
+- The provider chain with `bitbake -e`: `TI_PREFERRED_BSP`, `MACHINEOVERRIDES` (contains `bsp-bb_org-6_12`), `PREFERRED_PROVIDER_virtual/gpudriver`, `PREFERRED_PROVIDER_virtual/egl`, and which file set each.
+- Build `ti-img-rogue-driver` alone and compare how a vendor out-of-tree module is built against our kernel with our own module (Lab 16). Decide about `CONFIG_DRM_POWERVR`: keep it (it does not bind) or disable it in a fragment, and write down why.
+- Distro side: check `DISTRO_FEATURES` for `opengl` (needed by Mesa), the license of the user-space libraries, which package installs the GPU firmware (`oe-pkgdata-util find-path '/lib/firmware/rgx*'`).
+- Add the driver, `ti-img-rogue-umlibs` and a GLES test program (for example `glmark2` from `meta-oe`, or the tools in `ti-img-rogue-umlibs-tools`) to the image.
+- On the board: `lsmod`, the `driver` link of `fd80000.gpu`, `dmesg` (firmware load, GPU version), `/dev/dri/card*` and `renderD*`; `eglinfo` or the test output shows the PowerVR renderer, not `llvmpipe`; run the test with and without the GPU and compare FPS and CPU load; power and temperature under GPU load.
+
+**Done when:** TI's driver is bound to `fd80000.gpu`, `/dev/dri/renderD*` exists, an OpenGL ES test reports the PowerVR renderer with a measured difference against software rendering, and power and temperature under GPU load are recorded.
+
+---
+
+## Wi-Fi: the CC33xx module through meta-ti-extras
+
+**Goal:** bring up Wi-Fi on the BeagleY-AI (TI CC33xx, the BM3301 module) from our image: add a second layer of the vendor repository, install the firmware and tools, and connect to a WPA2 network at boot.
+
+**Background** (checked 2026-12-10):
+
+* The kernel driver is there: `kernel-module-cc33xx-sdio` is in the image.
+* The firmware and tools are in **`meta-ti-extras`**: `cc33xx-fw` (`LICENSE = "TI-TSPA"`, installs `/lib/firmware/ti-connectivity/*`), `cc33conf`, `cc33xx-target-scripts`, `cc33calibrator`. `meta-ti-extras` is a layer of the **same `meta-ti` repository** that kas already clones; only its name is missing from the `layers:` list of `meta-ti` in `kas-project.yml`, so `kas-project.lock.yml` does not change.
+* The connection itself needs `iw`, `wpa-supplicant` and a regulatory database (`wireless-regdb`) from poky, and a network configuration (systemd-networkd, Lab 13).
+* **Four recipes, three git repositories** (found in the Layer Index in Lab 19, read 2026-12-12). None of them depends on another (no `DEPENDS` / `RDEPENDS` between them), so each one has to be chosen on its own:
+
+| Recipe (`PV`) | Source (`git.ti.com/cc33xx-wlan/...`) | License | Installs | Build deps |
+|---|---|---|---|---|
+| `cc33xx-fw` (1.7.0.323) | `cc33xx-fw.git` | `TI-TSPA` (binary) | `/lib/firmware/ti-connectivity/*` via the repository's `make install` | — |
+| `cc33conf` (1.7.0.120) | `cc33xx-utils.git`, subdirectory `cc33conf` | `BSD-3-Clause` | `/usr/sbin/cc33conf/`: the tool `cc33xxconf`, `default.conf`, `cc33xx-conf.ini`, `dictionary.txt`, `conf.h` | — |
+| `cc33calibrator` (1.0.0.50) | `cc33xx-utils.git` (another `SRCREV`), subdirectory `cc33calibrator` | `BSD-3-Clause` | `/usr/bin/cc33calibrator` | `libnl` (nl80211 test mode) |
+| `cc33xx-target-scripts` (git) | `cc33xx-target-scripts.git` | `BSD-3-Clause` | every `*.*` file of the repository into `/usr/share/cc33xx/` | — |
+
+  **Seen on the board in Lab 19 (Step 6):** on our image the driver loads but fails: `could not get configuration binary ti-connectivity/cc33xx-conf.bin`, `could not get container ti-connectivity/cc33xx_2nd_loader.bin`, `FW download failed`, no `wlan0`. On the TI Edge AI image the firmware loads and `wlan0` appears (only the optional `cc33xx-nvs.bin` is missing). Bluetooth: `btsdio` and `btti_uart` on ours, `btti_sdio` (`TI cc33xx BLE-over-SDIO driver`) and `bt-enable.service` on the TI image. BeagleBoard.org Debian ships its own `bbb.io-cc33xx-1.0.2.10-firmware` and uses `iwd`.
+
+  The in-kernel driver (`drivers/net/wireless/ti/cc33xx/`, `CONFIG_CC33XX=m`, `CONFIG_CC33XX_SDIO=m`) requests from `/lib/firmware/ti-connectivity/`: `cc33xx_2nd_loader.bin` and `cc33xx_fw.bin` (`boot.h:15–16`, `MODULE_FIRMWARE` in `main.c:5822–5823`), and the configuration `cc33xx-conf.bin` plus the optional `cc33xx-nvs.bin` (`sdio.c:308–309`). Expectation to check: only `cc33xx-fw` is needed at run time; `cc33conf` edits `cc33xx-conf.bin` (antenna, regulatory and RF parameters) and is needed only if the default file does not fit the BeagleY-AI module; `cc33calibrator` is an RF test / production tool; the target scripts are TI examples (AP / station setup). The TI Edge AI image installs all four (Lab 19, Step 7.3).
+
+**Plan:**
+- Before: on the board `dmesg | grep -i -E 'cc33|sdio|mmc'`, `ls /sys/bus/sdio/devices/`, `ip link`, `modinfo cc33xx | grep firmware` (which files the driver requests). Is the SDIO controller and the Wi-Fi node enabled in the BeagleY-AI DTS?
+- Add `meta-ti-extras` to `kas-project.yml`. Check `bitbake-layers show-layers`, its `LAYERDEPENDS`, and what else the layer changes (`show-appends`, `show-overlayed`): a new layer may bring `.bbappend` files that change other recipes of our image.
+- The four CC33xx recipes: why TI splits them (binary firmware under `TI-TSPA` vs open-source tools under BSD, different release cycles, run-time vs factory / debug use), and why two recipes fetch the same `cc33xx-utils.git` at different `SRCREV`s. Build all four (`bitbake cc33xx-fw cc33conf cc33calibrator cc33xx-target-scripts`), list what each installs (`oe-pkgdata-util list-pkg-files <pkg>`), read the `README` of `cc33conf` and the scripts, and compare `/lib/firmware/ti-connectivity/` with the files the driver requests (`modinfo cc33xx | grep firmware`, `dmesg` on the board). For each recipe write down: needed by us or not, and for what. Check on the TI Edge AI image which of them its systemd units or scripts actually use.
+- Add `cc33xx-fw` and only the tools that the previous step showed to be needed, plus `iw`, `wpa-supplicant`, `wireless-regdb-static`, to the image. Check the `TI-TSPA` license.
+- Network configuration: a systemd-networkd `.network` file for `wlan0` and `wpa_supplicant@wlan0.service`. The SSID and the password must not be in the repository: decide where they come from (a file created on the board, a file outside git).
+- On the board: the firmware loads, `iw dev`, `iw wlan0 scan`, connect, DHCP, `ping`; throughput with `iperf3` against Ethernet.
+- Optional: Bluetooth LE of the CC33xx.
+
+**Done when:** `wlan0` comes up at boot from our image, connects to a WPA2 network with credentials that are not stored in the repository, gets an address and passes traffic, and its throughput is measured.
+
+---
+
+## NPU: deep learning inference on the C7x + MMA (TIDL)
+
+**Goal:** run a neural network inference on the C7x DSP with the MMA accelerator from our image and compare it with the same model on the A53 cores, or document precisely why our image cannot do it.
+
+**Background:** unlike the other three blocks, the NPU stack is not in `meta-ti`. It is the C7x firmware of the vision apps / TIDL (not the echo test), TIOVX, the TIDL runtime with ONNX Runtime / TFLite delegates and the Edge AI demos, all from the TI Edge AI SDK layers. TI builds that SDK with the Arago distro for `MACHINE = j722s-evm` and the TI kernel 6.12 (Lab 19), and the official image adds memory carveouts for the vision apps with the `k3-am67a-beagley-ai-edgeai-apps.dtbo` overlay. The firmware, the runtime libraries and the models (compiled with the TIDL tools for one SDK version) must all be of the same SDK version.
+
+What the official image `beagley-ai-edge-ai-11.00.00.08-2025-09-06.img.xz` contains (found in Lab 19, Step 7, 2026-12-12; loop-mount the image read-only as in Lab 19 to look again):
+
+* **It is a `j722s-evm` build adapted to the BeagleY-AI after the Yocto build.** Files from Yocto carry `REPRODUCIBLE_TIMESTAMP_ROOTFS` (2018-03-09); 1288 files dated 2025-09-06 were changed later (`/boot` and the FAT partition, `version` = `20250520_edgeai`): `boot/Image` is a `6.12.33-g336b1a0a004d` kernel (file name and opkg package still say `6.12.17-ti`), `lib/modules/6.12.33-g336b1a0a004d`, `boot/dtb/k3-am67a-beagleyai.dtb` (`model = "BeagleBoard.org BeagleY-AI"`) and `boot/dtb/ti/k3-am67a-beagley-ai-{edgeai-apps,csi0-imx219}.dtbo` (owned by no package), BeagleY-AI bootloaders on FAT (`board_name=beagleyai`). U-Boot loads `Image` and the DTB from `/boot` of the ext4 partition (`load mmc 1:2`), `boot_fit=0`; `fitImage` holds only the EVM DTB and overlays. So the opkg database of this image does not describe its kernel.
+* **Firmware:** `/lib/firmware/j722s-c71_0-fw`, `j722s-c71_1-fw`, `j722s-main-r5f0_0-fw` (and `-sec`) are symlinks to `vision_apps_eaik/vx_app_rtos_linux_{c7x_1,c7x_2,mcu2_0}.out` (the vision apps / TIDL firmware), not to the echo test in `ti-ipc/j722s/`. U-Boot starts the cores before Linux (`dorprocboot=1` in `uEnv.txt`, `boot_rprocs`, `rproc_fw_binaries= 0 .../j722s-mcu-r5f0_0-fw 2 .../j722s-main-r5f0_0-fw 3 .../j722s-c71_0-fw 4 .../j722s-c71_1-fw`; there is no `j722s-mcu-r5f0_0-fw` file in the image).
+* **The overlay `k3-am67a-beagley-ai-edgeai-apps.dtbo`** (`name_overlays` in `uEnv.txt`) adds no devices; it re-partitions memory for the firmware above. It was compiled with symbols, so `dtc -I dtb -O dts` gives a readable source (labels in `__fixups__`; `dtc` from `build/tmp/sysroots-components/x86_64/dtc-native`, run on the host through the uninative loader `build/tmp/sysroots-uninative/x86_64-linux/lib/ld-linux-x86-64.so.2 --library-path ...`):
+  * `fragment@0`–`@8`: `status = "disabled"` on the 9 standard regions of `k3-j722s-ti-ipc-firmware.dtsi` (16 MiB per core, 28 MiB IPC, 92 MiB in all);
+  * `fragment@9`: 13 new `no-map` regions under `reserved_memory`: 64 MiB per C7x (moved from `0xa3000000` / `0xa4000000` to `0xad000000` / `0xb1000000`), 32 MiB MAIN R5F, 16 MiB MCU R5F, 32 MiB IPC at `0xa5000000`, 96 MiB `vision-apps-dma-memory` at `0xa7000000`, 40 MiB `vision-apps-core-heap-memory-lo` at `0xb5000000`; in the upper bank 512 MiB `c7x-ddr-heaps-hi` at `0x8_80000000` and 512 MiB `vision_apps_shared-memories` at `0x8_a0000000` with `compatible = "dma-heap-carveout"` (`/dev/dma_heap/...`, buffers shared by A53, C7x and R5F). 1368 MiB of 4 GiB in all;
+  * `fragment@10`–`@13`: `memory-region` of `mcu_r5fss0_core0`, `main_r5fss0_core0`, `c7x_0`, `c7x_1` points to the new regions.
+* **Our kernel:** `linux-bb.org` has the TI carveout heap driver (`drivers/dma-buf/heaps/carveout-heap.c`, `CONFIG_DMABUF_HEAPS_CARVEOUT=y`), but no Edge AI overlay for the BeagleY-AI (only `k3-am62a7-sk-edgeai.dtso`).
+* **Where an official BeagleY-AI configuration may come from** (check before reverse-engineering the image): the TI Analytics (Edge AI) SDK configs in `oe-layersetup` include `meta-beagle` from `11.01.07.05` on (`11.00.00` and `11.01.00` do not), so `meta-edgeai` of these SDKs probably builds for the BeagleY-AI directly; `meta-ti` `master` / `wrynose` added a `beagley-ai-ti` machine (BeagleY-AI with the TI kernel, commit `cb50cbab`, 2026-02-23), which is not in `scarthgap`. BeagleBoard.org documents the image and its overlays in "Using Edge AI" (docs.beagleboard.org). The decompiled overlay of the old image is the fallback.
+
+**Plan:**
+- From Lab 19 (Step 4): the Edge AI SDK layers and commits, the recipes of the NPU stack, their `LICENSE` / `LICENSE_FLAGS`, and how they depend on Arago, on `j722s-evm` overrides and on the TI kernel.
+- Find the BeagleY-AI support in a newer Analytics SDK (`processor-sdk-analytics-11.02.02-config.txt`, which has `meta-beagle`): clone its `meta-edgeai` (`git.ti.com` refused downloads with HTTP 501 in Lab 19; retry with `git -c protocol.version=1 clone`) and look for the BeagleY-AI machine, the source of the `edgeai-apps` overlay and the firmware recipes. Compare that overlay with the decompiled one from the 11.00.00.08 image.
+- On the official image: run a TI example model, record which firmware runs on which C7x (`/sys/class/remoteproc`), which overlay and memory carveouts are used, which libraries the example loads.
+- The kernel: the Edge AI stack (firmware, `vision_apps`, the TI carveout heap) is built and tested against TI's kernel, and the 11.00.00.08 image boots TI's `6.12.33`; we run `linux-bb.org` 6.12. Use the BSP table of "Reading the vendor BSP" (`bb_org-6_12` vs `ti-6_12`, the `beagley-ai-ti` machine of meta-ti `wrynose`) to decide whether our kernel is enough or the NPU lab has to wait for the TI kernel path of "Updating the kernel version".
+- Choose the approach and write down why: add the Edge AI layers to our kas project and take only the NPU recipes into our image; or install the prebuilt SDK binaries from a recipe of ours (fast, not reproducible, check the license); or stop and document the blocker (SDK version against `linux-bb.org`, Arago dependency).
+- If it goes on: the edgeai overlay in our image (Lab 15), the AI firmware on the C7x (loaded as in the remote cores lab), a TIDL classification example, latency against the same model on the A53 (ONNX Runtime CPU), power and temperature.
+
+**Done when:** an inference runs on the C7x / MMA from our image with a measured speed-up over the CPU, or the write-up shows which layer, version or license blocks it and what it would take to remove the blocker.
 
 ---
 
@@ -388,7 +494,7 @@ The kernel is also tied to our two config fragments (a renamed or removed option
 * **MCU R5F** (`mcu_r5fss0_core0`, memory at `0xa1000000`) and **MAIN R5F** (`main_r5fss0_core0`, memory at `0xa2000000`): enabled with `status = "okay"` in `k3-j722s-ti-ipc-firmware.dtsi`, which the BeagleY-AI DTS includes at the end. Each has a DMA region (vrings, RPMsg buffers), a code/data region and a mailbox.
 * The kernel side is there: `CONFIG_REMOTEPROC=y`, `CONFIG_REMOTEPROC_CDEV=y`, `CONFIG_RPMSG_VIRTIO=y`, `RPMSG_CHAR`, `RPMSG_CTRL`, `RPMSG_TTY` as modules, and `kernel-module-ti-k3-r5-remoteproc` in the image. What is missing is a firmware that runs on the core.
 
-The "TI firmware and accelerators" lab installs TI's ready-made echo firmware. This lab writes our own. A Linux core under load has latency peaks (see "PREEMPT_RT in our kernel"), and the R5F core has no OS between our code and the hardware, so it is the place for tight timing loops: PWM, step pulses, fast reaction to a button, protocol bit-banging.
+The "TI remote cores" lab installs TI's ready-made echo firmware. This lab writes our own. A Linux core under load has latency peaks (see "PREEMPT_RT in our kernel"), and the R5F core has no OS between our code and the hardware, so it is the place for tight timing loops: PWM, step pulses, fast reaction to a button, protocol bit-banging.
 
 **Plan:**
 - Theory: AMP (asymmetric multiprocessing) vs SMP, remoteproc (load the ELF, read its resource table, start the core), RPMsg / virtio / OpenAMP, mailboxes, the `ti_k3_r5_remoteproc` modes (Linux loads the core, or "IPC-only" when U-Boot started it earlier).
@@ -469,11 +575,11 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 | 2 | Device Tree and overlays | Lab 10, Lab 15 | The LCD1602 on standard bindings |
 | 3 | Yocto core concepts: task pipeline, packages vs deploy, sstate | Labs 2–4, Lab 10 | Build analysis |
 | 4 | Variables, overrides, layers | Labs 2, 4–6, 9 | Variables, overrides and layer priorities |
-| 5 | Vendor BSP (meta-ti) | Lab 6 (`k3r5`) | Layer map: BSP, distro and the vendor images; Reading the vendor BSP |
+| 5 | Vendor BSP (meta-ti) | Lab 6 (`k3r5`), Lab 19 (layer map) | Reading the vendor BSP; Making our layer Yocto Project Compatible |
 | 6 | System updates | | System updates; then A/B updates |
 | — | Developer tools | Lab 7 (devtool), Lab 8 (SDK) | Kernel bugs and how to find them |
 | — | Kernel and security | Lab 5, Lab 11, Lab 12, Lab 16 | Updating the kernel version; TrustZone and OP-TEE; FIT images and verified boot; OpenSSH; Kernel audit |
-| — | Image content and hardware enablement | Lab 17, Lab 18 | TI firmware and accelerators |
+| — | Image content and hardware enablement | Lab 17, Lab 18 | TI remote cores; GPU (Rogue); Wi-Fi (CC33xx); NPU (TIDL) |
 | — | Real time: Linux and the R5F cores | | PREEMPT_RT in our kernel; Zephyr on the R5F real-time core |
 | — | Networking | Lab 13 | |
 
