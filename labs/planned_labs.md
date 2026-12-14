@@ -521,14 +521,14 @@ What the official image `beagley-ai-edge-ai-11.00.00.08-2025-09-06.img.xz` conta
 * **MCU R5F** (`mcu_r5fss0_core0`, memory at `0xa1000000`) and **MAIN R5F** (`main_r5fss0_core0`, memory at `0xa2000000`): enabled with `status = "okay"` in `k3-j722s-ti-ipc-firmware.dtsi`, which the BeagleY-AI DTS includes at the end. Each has a DMA region (vrings, RPMsg buffers), a code/data region and a mailbox.
 * The kernel side is there: `CONFIG_REMOTEPROC=y`, `CONFIG_REMOTEPROC_CDEV=y`, `CONFIG_RPMSG_VIRTIO=y`, `RPMSG_CHAR`, `RPMSG_CTRL`, `RPMSG_TTY` as modules, and `kernel-module-ti-k3-r5-remoteproc` in the image. What is missing is a firmware that runs on the core.
 
-The "TI remote cores" lab installs TI's ready-made echo firmware. This lab writes our own. A Linux core under load has latency peaks (see "PREEMPT_RT in our kernel"), and the R5F core has no OS between our code and the hardware, so it is the place for tight timing loops: PWM, step pulses, fast reaction to a button, protocol bit-banging.
+The "TI remote cores" lab installs TI's ready-made echo firmware. This lab writes our own. A Linux core under load has latency peaks (see "Series: Real-time Linux with PREEMPT_RT"), and the R5F core has no OS between our code and the hardware, so it is the place for tight timing loops: PWM, step pulses, fast reaction to a button, protocol bit-banging.
 
 **Plan:**
 - Theory: AMP (asymmetric multiprocessing) vs SMP, remoteproc (load the ELF, read its resource table, start the core), RPMsg / virtio / OpenAMP, mailboxes, the `ti_k3_r5_remoteproc` modes (Linux loads the core, or "IPC-only" when U-Boot started it earlier).
 - On the board, before any change: `ls /sys/class/remoteproc/`, `cat /sys/class/remoteproc/remoteproc*/{name,state,firmware}`, `dmesg | grep -i -E 'remoteproc|rproc|r5f'`. Find which `remoteprocN` is the MCU and which the MAIN R5F, and which firmware file names they wait for in `/lib/firmware`.
 - Zephyr outside Yocto first: install `west` and the Zephyr SDK on the host, check that Zephyr has the board (`boards/beagle/beagley_ai`, a target like `beagley_ai/j722s/main_r5f0_0`) and build `samples/hello_world`. Load it by hand: copy the ELF to `/lib/firmware`, `echo <name> > .../firmware`, `echo start > .../state`, and read the output (the R5F UART, or the trace buffer in `/sys/kernel/debug/remoteproc/remoteprocN/trace0`).
 - Pins: choose one or two header pins (an LED and a button) and find the pin, the pad (pinmux) and the GPIO controller (MAIN or MCU domain) in the schematic, the BeagleY-AI pinout docs and our DTS. Linux owns the pinmux and the GPIO banks it uses: make sure Linux does not claim those pins. This is a base DTB change for every board running the firmware: compare a patch of the board DTS with our own `k3-am67a-beagley-custom.dts` that includes it (added to `KERNEL_DEVICETREE` and to `extlinux.conf`), and with an overlay in our `beagley-overlays` recipe (Lab 15), and set the pinmux on the Zephyr side or in Linux.
-- Own logic on the R5F: blink the LED with a fixed period, react to the button, then generate a PWM or a fast toggle. Measure the timing with a logic analyzer or an oscilloscope (if there is one) and compare with the same toggle done from a Linux user-space program.
+- Own logic on the R5F: blink the LED with a fixed period, react to the button, then generate a PWM or a fast toggle. Check the timing on the oscilloscope (Rigol DS1054Z). The full comparison with the same toggle from Linux (non-RT and RT) is "RT 6: Real time on the oscilloscope".
 - IPC: enable OpenAMP / RPMsg in the Zephyr application (resource table, `rpmsg` endpoint), and from Linux send commands (`/dev/ttyRPMSG*` via `rpmsg_tty`, or `/dev/rpmsg*` via `rpmsg_char`): for example set the blink period, read the button counter.
 - Yocto integration: build the firmware in our layer. Compare the options: a recipe that only installs a prebuilt ELF into `/lib/firmware` (quick, not reproducible), a recipe that builds with `west` / CMake, `meta-zephyr` (check its `scarthgap` branch) with a multiconfig like `k3r5`. Install the firmware under the name the remoteproc driver waits for, so the core starts at boot.
 - Optional: start the core early from U-Boot (`rproc init`, `rproc load`, `rproc start`, the `rproc_fw_binaries` variable) and let Linux attach to it (IPC-only mode). Measure how early the LED starts blinking compared with Linux.
@@ -538,28 +538,136 @@ The "TI remote cores" lab installs TI's ready-made echo firmware. This lab write
 
 ---
 
-## PREEMPT_RT in our kernel: what it gives and how to see it
+## Series: Real-time Linux with PREEMPT_RT (overview, not a lab)
 
-**Goal:** understand what PREEMPT_RT is, what it is used for and what it cannot do, check whether it works in our kernel, and show its effect with measurements.
+**Goal of the series:** understand what PREEMPT_RT changes in the kernel and what it cannot do, measure the latency of our board, find and remove the sources of latency peaks, and write a real-time application the right way. At the end, know when PREEMPT_RT is enough and when the R5F core is needed (see "Zephyr on the R5F real-time core").
 
-**Background:** PREEMPT_RT has been in mainline Linux since 6.12 (before that it was a separate patch set, `linux-yocto-rt` in Yocto). It makes almost all of the kernel preemptible: interrupt handlers run as kernel threads, most spinlocks become sleeping `rt_mutex` locks with priority inheritance, softirqs run in threads. The goal is not speed but a **bounded worst-case latency** for high-priority tasks. What we found (checked 2026-11-29):
+**Base:** the Bootlin course *Understanding Linux real-time with PREEMPT_RT* (CC BY-SA 3.0, free): [slides](https://bootlin.com/doc/training/preempt-rt/preempt-rt-slides.pdf) (131 pages), [lab instructions](https://bootlin.com/doc/training/preempt-rt/preempt-rt-stm32mp1-labs.pdf) (STM32MP157, Buildroot) and [lab data](https://bootlin.com/doc/training/preempt-rt/preempt-rt-stm32mp1-labs.tar.xz) (`pgflt.c`, `crc_test.c`, `gpiotest.c`, Buildroot patches for `rtla`). Checked 2026-12-14. Each of our labs starts with a "Read first" list of slide pages (links like `preempt-rt-slides.pdf#page=35`), and the user reads them alongside the steps. The steps are adapted to our layer, kas and the BeagleY-AI. Each lab file names the Bootlin course as its source (CC BY-SA requires the attribution).
 
-* **It is already on in our kernel.** `bb.org_defconfig` of `linux-bb.org` sets `CONFIG_PREEMPT_RT=y` and `CONFIG_NO_HZ_FULL=y`, and our `build/.config` has `CONFIG_PREEMPT_RT=y`, `CONFIG_PREEMPTION=y`, `CONFIG_PREEMPT_RCU=y`, `CONFIG_HZ=250`. Our fragments do not touch them. It is **not checked on the board yet**.
-* `CONFIG_NO_HZ_FULL=y` alone does nothing: the tick is stopped only on CPUs listed in the `nohz_full=` kernel parameter, which our `extlinux.conf` does not set.
-* `CONFIG_PREEMPT_TRACER` is off. Which latency tracers (`osnoise`, `timerlat`) are enabled is not checked yet.
+**What we found (checked 2026-11-29 and 2026-12-14):**
+
+* **PREEMPT_RT is already on in our kernel.** `bb.org_defconfig` of `linux-bb.org` 6.12 sets `CONFIG_PREEMPT_RT=y` and `CONFIG_NO_HZ_FULL=y`. Our `build/.config` has `CONFIG_PREEMPT_RT=y`, `CONFIG_PREEMPTION=y`, `CONFIG_PREEMPT_RCU=y`, `CONFIG_RCU_NOCB_CPU=y`, `CONFIG_HZ=250`, `CONFIG_CPU_ISOLATION=y`, `CONFIG_CPUSETS=y`, `CONFIG_IKCONFIG_PROC=y`. Our fragments do not touch them. RT is **not checked on the board yet**. PREEMPT_RT has been in mainline since 6.12 for arm64, so Bootlin Lab 1 (apply the patch and build) turns into checking and comparing for us.
+* `CONFIG_NO_HZ_FULL=y` alone does nothing: the tick stops only on the CPUs listed in the `nohz_full=` kernel parameter, which our `extlinux.conf` does not set.
+* Tracers: `FTRACE`, `FUNCTION_TRACER`, `FUNCTION_GRAPH_TRACER`, `SCHED_TRACER` (`wakeup_rt`), `HWLAT_TRACER`, `OSNOISE_TRACER`, `TIMERLAT_TRACER` are on. `IRQSOFF_TRACER` and `PREEMPT_TRACER` are off (needed for `preemptirqsoff`), and so are `UCLAMP_TASK` and `DEBUG_ATOMIC_SLEEP`.
+* Tools: `rt-tests` (`cyclictest`, `hackbench`, `pi_stress`, `hwlatdetect`) and `stress-ng`, `powertop`, `perf` are in poky (also `core-image-rt` as a reference). `trace-cmd`, `fping` and `tuna` are in meta-oe / meta-networking / meta-python, and `iperf3` is already in our image. **There is no `rtla` recipe in scarthgap**: its dependencies `libtraceevent` (poky) and `libtracefs` (meta-oe) exist, so we write the recipe from `tools/tracing/rtla` of the kernel source. `kernelshark` is a GUI for the host (`apt`), not for the board.
+* From Lab 20: a `WARNING` in `rcu_note_context_switch` from `btti_uart` at every boot, probably a sleeping call under RCU on PREEMPT_RT. It is our real example of the RT driver bugs from Bootlin Lab 1 (`BUG: scheduling while atomic`).
+
+| Order | Lab | Slides | Bootlin lab |
+|---|---|---|---|
+| 1 | RT 1: PREEMPT_RT on our board: what it changes and how to see it | 15–57 | Lab 1 (pages 5–7) |
+| 2 | RT 2: Measuring latency: tools in the image, cyclictest, stress, RT vs non-RT | 58–80 | Lab 2 (pages 8–10) |
+| 3 | RT 3: Hardware and firmware sources of latency | 81–93 | Lab 2, "leads" |
+| 4 | RT 4: System partitioning and tracing: isolated cores, IRQ affinity, ftrace, rtla | 94–110, 60–68 | Lab 3 (pages 11–14) |
+| 5 | RT 5: A real-time application: POSIX API, memory, locking, a GPIO loop | 111–128 | Lab 4 (page 15) |
+| 6 | RT 6: Real time on the oscilloscope: Linux, PREEMPT_RT and Zephyr on one pin | — | — (our own) |
+
+**A parallel branch:** the series is not tied to the main plan (the TI firmware series and the rest) and is not scheduled after any of it; it can be taken up at any time. Inside the series the labs go in order: each needs the tools and the measurement baseline of the previous one. The only outside dependency is RT 6, which needs "Zephyr on the R5F real-time core", because it moves the same pin from Linux to the R5F. Measure on an SD boot: the NFS root adds network interrupts all the time, so keep it only as one more load scenario.
+
+---
+
+## RT 1: PREEMPT_RT on our board: what it changes and how to see it
+
+**Goal:** understand what a real-time system is and what PREEMPT_RT changes inside the kernel, and show on the board that our kernel runs with it.
+
+**Read first:** slides 15–34 (real-time basics, preemption, locking, priority inversion and inheritance) and 35–56 (PREEMPT_RT: mainline status, execution contexts, sleeping spinlocks, hrtimers, printk, threaded interrupts, preemption models). Also the kernel docs *How realtime kernels differ* (`Documentation/core-api/real-time/`) and *Lock types and their rules* (`Documentation/locking/locktypes.rst`).
 
 **Plan:**
-- Theory: preemption models (`PREEMPT_NONE`, `PREEMPT_VOLUNTARY`, `PREEMPT`, `PREEMPT_RT`), latency vs throughput, scheduling policies (`SCHED_OTHER`, `SCHED_FIFO`, `SCHED_RR`, `SCHED_DEADLINE`), priority inversion and inheritance. Where it is used: industrial control and PLCs, robotics (ROS 2), motor control, CNC (LinuxCNC), audio. Limits: soft/firm real time with no formal guarantee, lower throughput, the worst case still depends on drivers (out-of-tree ones like the GPU driver), firmware calls (TF-A, OP-TEE, the TI Device Manager), CPU idle states and frequency scaling, caches and DRAM; for hard real time use the R5F core (see "Zephyr on the R5F real-time core").
-- How to see that RT is active on the board: `uname -v` (contains `PREEMPT_RT`), `cat /sys/kernel/realtime`, `zcat /proc/config.gz` if `IKCONFIG_PROC` is on, the interrupt threads in `ps -eLo pid,cls,rtprio,comm | grep irq/` (with their `SCHED_FIFO` priority 50), `ktimers/N` and `ksoftirqd/N` threads, `cat /proc/interrupts`.
-- Add the tools to the image: `rt-tests` (`cyclictest`, `hackbench`, `pi_stress`, `signaltest`) from `poky/meta/recipes-rt/`, `stress-ng`, `util-linux` `chrt` / `taskset`. Look at `core-image-rt` in poky for reference.
-- Measure: `cyclictest -m -p 90 -i 1000 -h 400 -D 10m` on an idle system, then under load (`stress-ng` on CPU and memory, `hackbench`, network traffic with `iperf3`, SD card I/O). Record min / avg / max latency and a histogram.
-- Compare with a non-RT kernel: build the same kernel with `CONFIG_PREEMPT=y` or `CONFIG_PREEMPT_NONE=y` (a config fragment, Lab 11), boot it from a second `extlinux.conf` label, and repeat the same measurements. Also compare throughput (`hackbench`, `iperf3`).
-- Tuning and its effect: `isolcpus=`, `nohz_full=`, `rcu_nocbs=` in `extlinux.conf` for one isolated A53 core, `irqaffinity=`, `mlockall()` in the test program. Measure each step. (Lab 18: there is no cpuidle driver, the firmware has no PSCI `CPU_SUSPEND`; cpufreq works and `performance` at 1.4 GHz is the default.)
-- cpufreq governor and latency (from Lab 18): on our RT kernel `schedutil` jumps to the maximum on every RT wake-up (`effective_cpu_util()`, `kernel/sched/fair.c:8275–8280`, `CONFIG_UCLAMP_TASK` off) and changes the frequency ~80 times per second in idle, each change 3 TI SCI messages to the Device Manager (declared latency 6 ms). Run `cyclictest` with `performance` and with `schedutil`; then build with `CONFIG_UCLAMP_TASK=y` and set `sysctl kernel.sched_util_clamp_min_rt_default=0` (RT tasks no longer force the maximum), and repeat. Also look at the fan tachometer: ~148 interrupts per second on CPU0, handled by the FIFO thread `irq/527-cooling` (the name is cut to 15 characters).
-- Find the sources of latency peaks: `rtla timerlat` / `rtla osnoise` or the ftrace tracers (enable them with a fragment if they are missing).
-- Practical test: a small `SCHED_FIFO` program that toggles a GPIO of the 40-pin header with `libgpiod` at a fixed period; measure the jitter with a logic analyzer on the RT and non-RT kernels, and later against the R5F firmware.
+- Theory, with the code of our kernel (`build/tmp/work-shared/beagley-custom/kernel-source`): `spinlock_t` on RT (`include/linux/spinlock_rt.h`, `kernel/locking/spinlock_rt.c`) vs `raw_spinlock_t`, `rt_mutex` and priority inheritance (`kernel/locking/rtmutex.c`), forced threaded interrupts (`kernel/irq/manage.c`, `irq_thread()`, `force_irqthreads`), softirqs and `ktimers/N` (`kernel/softirq.c`), hrtimers in soft context on RT, the preemption models in `kernel/Kconfig.preempt`. Real time is not speed: a bounded worst case, paid for with throughput.
+- On the board: `uname -v` (contains `PREEMPT_RT`), `cat /sys/kernel/realtime`, `zcat /proc/config.gz | grep -E 'PREEMPT|HZ|NO_HZ|RCU_NOCB'`, the interrupt threads and their `SCHED_FIFO` priority 50 in `ps -eLo pid,cls,rtprio,comm | grep -E 'irq/|ktimers|ksoftirqd|rcu'`, which interrupts stay in hard context (`IRQF_NO_THREAD`, per-CPU timer interrupts) in `cat /proc/interrupts`.
+- RT driver bugs: `dmesg | grep -E 'BUG|WARNING'`, the `btti_uart` warning from Lab 20 and why code that is correct on a normal kernel breaks on RT (a sleeping lock taken in atomic context). The fix belongs to "Bluetooth LE of the CC33xx module", and the tools (`DEBUG_ATOMIC_SLEEP`, lockdep) to "Kernel bugs and how to find them".
+- Where RT is used and its limits: industrial control and PLCs, robotics (ROS 2), motor control, CNC (LinuxCNC), audio. Soft/firm real time with no formal guarantee. The worst case still depends on drivers (out-of-tree ones like the GPU driver), firmware calls (TF-A, OP-TEE, the TI Device Manager), frequency scaling, caches and DRAM. Why the RT kernel alone does not make user space real-time (see RT 5).
 
-**Done when:** it is shown on the board that our kernel runs with PREEMPT_RT, there is a table of `cyclictest` worst-case latencies (idle / load, RT / non-RT, with and without tuning), and the lab write-up explains in which cases PREEMPT_RT is enough for us and when the R5F core is needed.
+**Done when:** it is shown on the board that the kernel runs with PREEMPT_RT, the lab explains the threaded interrupts and sleeping spinlocks with references to our kernel source, and the RT-related warnings in our `dmesg` are listed with their cause.
+
+---
+
+## RT 2: Measuring latency: tools in the image, cyclictest, stress, RT vs non-RT
+
+**Goal:** add the RT tools to the image with our layer, measure the scheduling latency of the board idle and under load, and compare the RT kernel with a non-RT one.
+
+**Read first:** slides 58–80 (benchmarking vs testing, ftrace, trace-cmd, rtla, kernelshark, hwlatdetect, cyclictest, hackbench, stress-ng, rteval, perf).
+
+**Plan:**
+- Tools: a `packagegroup-rt-tools` recipe in our layer with `rt-tests`, `stress-ng`, `trace-cmd`, `fping`, `powertop`, `perf`, `tuna`, `util-linux-chrt` / `util-linux-taskset` (check the package names with `oe-pkgdata-util`), added to `beagley-ai-image` for the series. A separate image like `core-image-rt` would need changes to the `Makefile` targets, so the packagegroup is the simpler way.
+- An `rtla` recipe: build `tools/tracing/rtla` from the kernel source (`DEPENDS` on `libtraceevent`, `libtracefs`, the shared kernel source as in poky's `perf.bb`). This is the Yocto counterpart of the Bootlin Buildroot patch `0003-package-linux-tools-Add-support-for-the-rtla-tool.patch`.
+- Baseline: `cyclictest -m -p 90 -i 1000 -h 400 -D 10m -q` idle, then under load: `hackbench -f 10 -l -1`, `stress-ng` (CPU and `--vm` memory), `iperf3 -c` from the host, SD card I/O. Compare `SCHED_OTHER` (`cyclictest` without `-p`) and `-p 40` / `-p 90`, as in Bootlin Lab 2. Record min / avg / max and the histogram; plot on the host.
+- Non-RT kernel for comparison: a temporary config fragment with `# CONFIG_PREEMPT_RT is not set` and `CONFIG_PREEMPT_DYNAMIC=y`, so one build gives `none`, `voluntary` and `full` through the `preempt=` kernel parameter (three `extlinux.conf` labels). The module `vermagic` contains `preempt_rt`, so the whole image is rebuilt, not only the kernel: write it to a second SD card (or reflash), measure, then remove the fragment. Check the result in `build/.config` (Lab 11). Also compare throughput (`hackbench`, `iperf3`).
+
+**Done when:** the image has the RT tools and `rtla` built by our layer, and there is a table of `cyclictest` worst-case latencies (idle / each load, `SCHED_OTHER` / `SCHED_FIFO`, RT / `full` / `voluntary` / `none`) with throughput next to it.
+
+---
+
+## RT 3: Hardware and firmware sources of latency
+
+**Goal:** see the latency that does not come from the Linux scheduler: frequency scaling, interrupts, firmware calls, memory traffic.
+
+**Read first:** slides 81–93 (hardware latencies, NMI, deep firmware, memory access, IO memory and DMA, CPU idle and idle states, CPU frequency scaling, powertop).
+
+**Plan:**
+- Firmware and hardware noise: `rtla hwnoise` and `hwlatdetect` (the `hwlat` tracer, on in our kernel) with interrupts off. On the AM67A the candidates are calls to TF-A and OP-TEE and the TI SCI messages to the Device Manager.
+- CPU idle (from Lab 18): there is no cpuidle driver and the firmware has no PSCI `CPU_SUSPEND`, so only WFI. Check that this holds and what it means for latency.
+- cpufreq governor and latency (from Lab 18): on our RT kernel `schedutil` jumps to the maximum on every RT wake-up (`effective_cpu_util()`, `kernel/sched/fair.c:8275–8280`, `CONFIG_UCLAMP_TASK` off) and changes the frequency ~80 times per second in idle; each change is 3 TI SCI messages to the Device Manager (declared latency 6 ms). Run `cyclictest` with `performance` (the default, 1.4 GHz) and with `schedutil`. Then build with `CONFIG_UCLAMP_TASK=y`, set `sysctl kernel.sched_util_clamp_min_rt_default=0` (RT tasks no longer force the maximum), and repeat.
+- Interrupt sources: the fan tachometer gives ~148 interrupts per second on CPU0, handled by the FIFO thread `irq/527-cooling` (the name is cut to 15 characters). Count all interrupts per CPU over 10 s from `/proc/interrupts` idle and under load.
+- Memory and DMA: `stress-ng --vm` and SD / network DMA traffic against `cyclictest`, with heat and frequency from `power-watcher` (Lab 18).
+
+**Done when:** the hardware/firmware noise of the board is measured, the effect of the cpufreq governor (with and without `UCLAMP_TASK`) is in a table, and each interrupt source on the CPUs is known.
+
+---
+
+## RT 4: System partitioning and tracing: isolated cores, IRQ affinity, ftrace, rtla
+
+**Goal:** give one A53 core to the real-time task, move the interrupts and kernel housekeeping away from it, and find the cause of each remaining latency peak with tracing.
+
+**Read first:** slides 94–110 (CPU pinning, isolation, cpusets, IRQ affinity, RCU callbacks and workqueues, tuna, scheduling classes, RT throttling, deadline server, system timer), and again 60–68 (ftrace, trace-cmd, rtla).
+
+**Plan:**
+- Pinning: `taskset` / `cyclictest -a`, with `hackbench` on the same core and on another core.
+- IRQ affinity: `/proc/irq/<N>/smp_affinity`, `irqaffinity=`; move the Ethernet and the fan interrupts off the RT core and repeat the `iperf3` load.
+- Isolation through our layer: `isolcpus=`, `nohz_full=`, `rcu_nocbs=` in `recipes-bsp/extlinux-conf/files/extlinux.conf` (on the FAT partition, keep the `safe` label) and in the PXE menu in `host-config/`. Bootlin edits `/boot/extlinux/extlinux.conf` on the target, which is not where our board reads it. Also cpusets (cgroup v2 under systemd) as an alternative to `isolcpus`. Measure each step.
+- RT throttling and the deadline server: why `rtla osnoise hist -c 1 -P f:49 -d 1m` shows a maximum near 50 000 µs (Bootlin Lab 3 question: `sched_rt_runtime_us` 950000 of 1000000). Also what the 6.12 deadline server changes.
+- Tracing: a fragment with `CONFIG_IRQSOFF_TRACER=y` and `CONFIG_PREEMPT_TRACER=y`. Then `preemptirqsoff` and `wakeup_rt` through `/sys/kernel/tracing`, `trace-cmd record` / `start` / `extract`, `cyclictest --breaktrace --tracemark` with a function graph, `rtla timerlat top -a` (auto-analysis), and `kernelshark` on the host for `trace.dat`.
+
+**Done when:** one core is isolated through our layer, the worst-case latency on it under load is in the table next to RT 2, and at least one latency peak is traced to its cause in a trace.
+
+---
+
+## RT 5: A real-time application: POSIX API, memory, locking, a GPIO loop
+
+**Goal:** write a real-time user-space program the right way and see on the board and in traces why each rule is needed.
+
+**Read first:** slides 111–128 (writing a driver, initialization, threads, scheduling classes, memory layout, pre-faulting the stack and the heap, locking, synchronization and signaling, timekeeping). Also John Ogness, *A Checklist for Writing Linux Real-Time Applications* (ELCE 2020).
+
+**Plan:**
+- Page faults: build Bootlin's `pgflt.c` and `crc_test.c` (lab data, `lab3/`) with our recipe or the SDK (Lab 8). Run `./pgflt 0x10`, `./pgflt 0x1f`, compare `-O2` and `-O3`, and trace the faults with `trace-cmd record -e '*page_fault*'`. Then `mlockall(MCL_CURRENT | MCL_FUTURE)`, stack and heap pre-faulting, `mallopt()`, `LD_BIND_NOW`.
+- Threads and policies: `pthread_attr_setschedpolicy` / `setinheritsched`, `SCHED_FIFO` vs `SCHED_DEADLINE` (`sched_setattr`), CPU affinity on the core isolated in RT 4.
+- Locking: priority inversion shown with `pi_stress` and with our own program, then fixed with `PTHREAD_PRIO_INHERIT`. Also the locks inside glibc (`printf`, `malloc`) in the RT loop, and condition variables without PI.
+- The GPIO program for RT 6: a `SCHED_FIFO` program (Bootlin `gpiotest.c` as a start) packaged by a recipe of our layer, with two modes. In generator mode it wakes with `clock_nanosleep(TIMER_ABSTIME)` every 10 ms and inverts a pin of the 40-pin header through `libgpiod`. In response mode it waits for an edge event on an input pin and inverts an output pin at once. Here check it with its own timestamps (wake-up lateness, min / avg / max); the measurements on the oscilloscope are RT 6.
+
+**Done when:** our layer ships a real-time test program that follows the checklist, its effect is shown in traces (page faults, priority inversion), and the GPIO program works in both modes.
+
+---
+
+## RT 6: Real time on the oscilloscope: Linux, PREEMPT_RT and Zephyr on one pin
+
+**Goal:** see the physics of real time on a wire. The same header pin is toggled every 10 ms by Linux without RT, by Linux with PREEMPT_RT (plain and on an isolated core) and by Zephyr on the R5F. Measure the spread of the edges and the response latency with the oscilloscope, idle and under the same load, and compare.
+
+**Background:** the instrument is a Rigol DS1054Z (4 channels, 50 MHz). From the [DS1000Z User Guide](https://www.rigol.com/dam/global/downloads/brochures/en/user-manual/oscillosopes/DS1000Z_UserGuide_EN.pdf) (checked 2026-12-14):
+
+* **Measurements** `Period`, `+Width`, `-Width`, `Delay 1→2` with **Statistic** (Measure → Statistic): current, average, min / max ("Extremum") or standard deviation / count ("Difference"), for up to 5 items. There is also Measurement History (graph or table). Statistics take one value per acquisition, not one per pulse, so they can miss a rare outlier.
+* **Pulse width trigger** (`>`, `<`, within a range; 8 ns to 10 s) checks every pulse in hardware: `+Width > 10.05 ms` in Normal mode with **infinite persistence** catches the worst case. **Waveform Record** keeps up to 60 000 frames, and Pass/Fail counts frames outside a mask.
+* **SCPI over LAN / USB** (`:MEASure:STATistic:ITEM? ...`): read the statistics from a host script and plot real histograms. There is no histogram or jitter (TIE) analysis on the instrument itself.
+* The DS1054Z has no signal generator. **Its rear `[Trigger Out]` (BNC) is not a usable stimulus:** it gives one pulse per acquisition, so its rate follows the capture rate and the dead time of the scope, and its delay after the trigger event and its voltage level are not documented. The AM67A pins are 3.3 V and not 5 V tolerant, so never connect an unmeasured source to them.
+* The stimulus and the reference come from the SoC hardware PWM (eHRPWM / eCAP), which runs from the crystal without the CPU. The kernel tree has ready overlays: `k3-am67a-beagley-ai-pwm-epwm0-gpio*.dtso`, `-pwm-ecap*-gpio*.dtso`. Check whether they are in `BEAGLEY_KERNEL_OVERLAYS`.
+
+**Plan:**
+- Setup: probe at ×10, ground on a GND pin of the header, a short ground lead, 3.3 V logic. Pick the output pin and the input pin, and the PWM pin through a kernel overlay in `extlinux.conf`.
+- Calibration: the hardware PWM straight to the probe gives the floor of the measurement (jitter of the scope and the clock). Everything above it comes from software.
+- Method A (generator, the RT 5 program in generator mode): the half period is `10 ms + Lₙ − Lₙ₋₁`, where L is the wake-up latency, so the scope sees the difference of two latencies (σ about √2·σ(L), the worst case up to about 2·max L). Measure `+Width` and `-Width` with Statistic. For a visual spread, trigger on an edge, shift the horizontal position by +10 ms, set 10–50 µs/div and use infinite persistence: the width of the smeared next edge is the jitter.
+- Method B (stimulus → response, absolute latency): the hardware PWM drives the input pin (CH1), the RT 5 program in response mode toggles the output pin (CH2), and `Delay 1→2` with Statistic is the latency from the hardware interrupt to user space (threaded IRQ, wake-up, `libgpiod`). The Zephyr firmware does the same in its GPIO interrupt.
+- The ladder, each step idle and under the same load (`stress-ng`, `hackbench`, `iperf3` from RT 2): Linux non-RT (`preempt=full` / `none` from RT 2) → PREEMPT_RT → PREEMPT_RT on the isolated core (RT 4) → Zephyr on the R5F (the pin handed over to it through the Device Tree, as in the Zephyr lab) → hardware PWM.
+- Host script: collect the statistics over SCPI for 10–60 minutes per step, plot histograms on the host, and fill one table (min / avg / σ / max per step).
+
+**Done when:** one table and one set of histograms show the edge jitter (method A) and the response latency (method B) for every step of the ladder, idle and under load, next to the calibration floor. The write-up explains, with these numbers, when PREEMPT_RT is enough for us and when the R5F core is needed.
 
 ---
 
@@ -607,38 +715,5 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 | — | Developer tools | Lab 7 (devtool), Lab 8 (SDK) | Kernel bugs and how to find them |
 | — | Kernel and security | Lab 5, Lab 11, Lab 12, Lab 16 | Updating the kernel version; TrustZone and OP-TEE; FIT images and verified boot; OpenSSH; Kernel audit |
 | — | Image content and hardware enablement | Lab 17, Lab 18, Lab 20 (Wi-Fi) | TI remote cores; GPU (Rogue); Bluetooth LE (CC33xx); NPU (TIDL) |
-| — | Real time: Linux and the R5F cores | | PREEMPT_RT in our kernel; Zephyr on the R5F real-time core |
+| — | Real time: Linux and the R5F cores | | Series: Real-time Linux with PREEMPT_RT (RT 1–5); Zephyr on the R5F real-time core; RT 6 (oscilloscope) |
 | — | Networking | Lab 13, Lab 20 | |
-
-### How to investigate on your own
-
-| Question | Tool |
-|---|---|
-| Where does the value of a variable come from? | `bitbake -e <recipe> \| less`, search `^# \$VAR` for the assignment history |
-| Which package installs a file? | `oe-pkgdata-util find-path <path>`, `oe-pkgdata-util list-pkg-files <pkg>` |
-| Which tasks does a recipe have, in which order? | `bitbake -c listtasks <recipe>`, `bitbake -g <image>` |
-| What changed in the image? | `INHERIT += "buildhistory"`, `buildhistory-diff` |
-| Who overrides a recipe? | `bitbake-layers show-appends`, `bitbake-layers show-overlayed` |
-| How do others do it? | `grep -rn VAR poky/meta/classes-recipe meta-ti/` |
-| What does U-Boot do? | `bootflow scan -lae`, `printenv`, `help <cmd>`, then the sources in `build/tmp/work/.../u-boot-*/git/` |
-| What did the kernel get? | `/proc/device-tree`, `dtc -I dtb -O dts <file>.dtb` |
-
-### Ongoing practice
-
-* Keep the **variable glossary** in `labs/yocto_glossary.md`: one line per new variable (what it does, who sets it, where you saw it). Group the variables by machine (`MACHINE_FEATURES`, `KERNEL_DEVICETREE`, `IMAGE_BOOT_FILES`, `WKS_FILE`), distro (`DISTRO_FEATURES`, `INIT_MANAGER`), image (`IMAGE_INSTALL`, `IMAGE_FEATURES`, `IMAGE_FSTYPES`), recipe (`SRC_URI`, `S`, `WORKDIR`, `FILES`, `RDEPENDS`, `PACKAGE_ARCH`) and file lookup (`FILESEXTRAPATHS`, `FILESOVERRIDES`).
-* For every lab, write down what you wanted, what broke and where the answer was found.
-* Break things on purpose, then read the docs. When asking for help, ask "where is this documented and how did you find out", not only "how".
-
-### Resources
-
-* **Bootlin** (free slides and labs, BeaglePlay variants with the AM62x, a close relative of the AM67A):
-  * *Embedded Linux system development*: toolchain, U-Boot, kernel and rootfs by hand (stages 1–2). <https://bootlin.com/training/embedded-linux/>
-  * *Yocto Project and OpenEmbedded development*: the base of Labs 1–9 (stages 3–4). <https://bootlin.com/training/yocto/>
-  * Thomas Petazzoni, *Device Tree for Dummies* (ELC talk, stage 2).
-* **Root Commit** free OpenEmbedded/Yocto training materials on BeaglePlay.
-* **Yocto Project documentation** (scarthgap 5.0): *Overview and Concepts Manual* (build pipeline, sstate), *Reference Manual*, especially the *Variables Glossary*, *Tasks* and *Classes* chapters, and the *BitBake User Manual* (operators and overrides). <https://docs.yoctoproject.org/5.0/>
-* **U-Boot documentation:** *Standard Boot* (bootstd), *Generic Distro Configuration* (extlinux), *Device Tree overlays*, *TI K3 boards*. <https://docs.u-boot.org/>
-* **Linux kernel documentation:** `Documentation/devicetree/usage-model.rst`, `overlay-notes.rst`. The Devicetree specification: <https://www.devicetree.org/specifications/>
-* **TI:** Processor SDK Linux for AM67 (*Foundational Components*), the J722S TRM (SPRUJB3, boot ROM chapter).
-* **BeagleBoard.org:** BeagleY-AI documentation at <https://docs.beagleboard.org/>.
-* **Books:** *Mastering Embedded Linux Programming* (F. Vasquez, C. Simmonds), *Embedded Linux Development Using Yocto Project* (O. Salvador, D. Angolini).

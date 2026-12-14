@@ -8,9 +8,11 @@ Context for AI agents and new contributors working on this repository.
 (TI AM67A / J722S). The repository is both the layer and the kas project (`kas-project.yml`).
 It is a learning project: a minimal systemd image plus custom recipes, bbappends and configs.
 
-A detailed description of the contents is in `README.md`. When recipes, machines or dependencies
-change, propose updates to it to the user. `README.md` describes the layer only — do not put
-known issues or TODOs there; track them in `labs/planned_labs.md` (see "Known issues" below).
+`README.md` is a high-level overview: what the repository is, the board, what the layer adds, the labs,
+getting started, dependencies. It does not list files, recipes, packages or variables. Propose updates to
+it only when the big picture changes (a new lab link, a new capability, machine/distro/image, boot flow,
+dependencies). `README.md` describes the layer only — do not put known issues or TODOs there; track them
+in `labs/planned_labs.md` (see "Known issues" below).
 
 ## Rules for AI agents
 
@@ -34,7 +36,7 @@ documentation or the "Known issues" list up to date.
   SSH config), laid out as from the host root `/`; each file is an addition to the host file, see
   `host-config/README.md`. When a lab changes a host file, propose updating its copy here. BitBake does not parse it.
 - `labs/` holds the user's lab write-ups (`labN_<name>.md`, in English), `planned_labs.md` (future labs and
-  known issues) and `yocto_glossary.md` (the variables used in the layer and the labs, by category). It is
+  known issues), `references.md` (the reading list by topic) and `yocto_glossary.md` (the Yocto / BitBake names we use, one line each with an example). It is
   documentation only; BitBake does not parse it. See "Lab workflow" below.
 - **Not tracked** (`.gitignore`) and must not be edited or committed:
   `build/`, `poky/`, `meta-openembedded/`, `meta-arm/`, `meta-ti/` — these are cloned by kas;
@@ -182,10 +184,15 @@ session or a context compaction:
    objectives, short theory, numbered steps with the commands as they actually worked, a short section only for
    the instructive dead ends, and a closing `🎯` summary. Remove `> Status` and `## Working notes`.
    Aim for the size of the other labs (about 150–200 lines).
-3. Update `labs/yocto_glossary.md` with the variables **actually used** in this lab: only those that appear in
-   the final steps of the compacted lab file or in the final state of the repository. Skip variables from
-   abandoned attempts and dead ends, and skip ones already in the glossary (update their "How we use it" if the
-   lab changed it). Put each into the right category with a one-line purpose and its use in our layer.
+3. Add to `labs/yocto_glossary.md` only the **new Yocto / BitBake** names (variables, operators, tasks,
+   classes, kas keys) that appear in the final steps of the compacted lab file or in the final state of the
+   repository. Not kernel or U-Boot Kconfig options, U-Boot environment, extlinux, systemd or Device Tree
+   syntax; not names from abandoned attempts. One table row each: name, a short purpose, one example line
+   from our repository (or from the vendor layer if we do not set it). No lab references, no findings or
+   stories: those stay in the lab. If an entry does not fit one line, it belongs in the lab. Do not review
+   or update existing rows: check only whether a name is already there (`grep`), without reading the whole
+   file. Examples are illustrations and may drift from the repository. Put names used almost everywhere in
+   "Core".
 4. Propose changes to `labs/planned_labs.md`: remove the finished entry, add follow-ups and unfinished parts,
    propose removing known issues that were fixed. Propose `README.md` / `AGENTS.md` updates as usual.
 5. Do not commit; the user commits.
