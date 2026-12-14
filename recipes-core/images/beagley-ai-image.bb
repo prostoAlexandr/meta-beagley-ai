@@ -14,6 +14,12 @@ IMAGE_INSTALL:append = "\
     usb-gadget-network \
     lcd1602-marquee \
     power-watcher \
+    cc33xx-fw \
+    iw \
+    iwd \
+    wlan-mac \
+    wlan-client \
+    iperf3 \
 "
 
 IMAGE_FEATURES += " debug-tweaks"

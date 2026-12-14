@@ -6,3 +6,4 @@ poky/
 .claude/
 .kas_shell_history
 nfs/
+lab*-logs/

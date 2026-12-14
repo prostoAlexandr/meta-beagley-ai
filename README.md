@@ -111,7 +111,10 @@ Based on `poky.conf`:
 - `openssh-sftp-server` — SFTP (for `scp`/`sftp` over dropbear);
 - `kernel-modules` — all kernel modules;
 - `ninvaders` — the console game from this layer;
-- `lcd1602-marquee` — our LCD1602 driver module (`updates/lcd1602-marquee.ko.xz`).
+- `lcd1602-marquee` — our LCD1602 driver module (`updates/lcd1602-marquee.ko.xz`);
+- Wi-Fi (CC33xx): `cc33xx-fw` (firmware from `meta-ti-extras`), `iwd` as the client, `wlan-client`
+  (systemd-networkd DHCP on `wlan0`, `iwd` keeps the driver's interface), `wlan-mac` (factory, own or
+  random MAC); the network name and password are created on the board only (`iwctl`), never in the layer.
 
 ### Kernel (`linux-bb.org_%.bbappend`)
 
@@ -127,6 +130,11 @@ Adds two config fragments from `files/` to `SRC_URI` and to `KERNEL_CONFIG_FRAGM
 - `disable-unused.cfg`: disables drivers and features the BeagleY-AI does not have or use (other vendors' Wi-Fi,
   Ethernet and GPUs, TV tuners, ACPI, raw flash, SATA/UFS, unused file systems and network protocols, ...),
   grouped with comments. This makes `Image` about 15 % and the installed modules about half smaller.
+
+It also applies three patches from `files/` (`git format-patch` format, written by `devtool finish`):
+power-off through the TPS65219 PMIC on `PREEMPT_RT` (`mfd: tps65219`), a kernel oops in the SA2UL
+crypto driver when a hash object is freed unused (`crypto: sa2ul`), and RX aggregation of the CC33xx
+Wi-Fi driver (`wifi: cc33xx`, a backport from TI's CC33XX-LINUX-MPU 1.0.2.17).
 
 ### nInvaders
 
@@ -144,7 +152,7 @@ All branches are **scarthgap** (Yocto 5.0 LTS). Exact commits are in `kas-projec
 | poky | https://git.yoctoproject.org/poky | `meta`, `meta-poky` |
 | meta-openembedded | https://git.openembedded.org/meta-openembedded | `meta-oe` |
 | meta-arm | https://git.yoctoproject.org/meta-arm | `meta-arm`, `meta-arm-toolchain` |
-| meta-ti | https://git.yoctoproject.org/meta-ti | `meta-ti-bsp`, `meta-beagle` |
+| meta-ti | https://git.yoctoproject.org/meta-ti | `meta-ti-bsp`, `meta-beagle`, `meta-ti-extras` (CC33xx Wi-Fi firmware) |
 
 kas clones them directly into the repository root (`poky/`, `meta-ti/`, …); these directories
 and `build/` are listed in `.gitignore`.

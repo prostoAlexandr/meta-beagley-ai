@@ -1,0 +1,39 @@
+From 15590f96c40e2f1215eb4c83f543349d6434dc6d Mon Sep 17 00:00:00 2001
+From: ASBelikov <asbelikov1@gmail.com>
+Date: Sun, 13 Dec 2026 23:10:34 +0500
+Subject: [PATCH] crypto: sa2ul - do not unmap a context that was never mapped
+
+Since "drivers: crypto: sa2ul: Change dma_alloc_pool to mempool" the
+security context is only allocated in sa_init_ctx_info() and is mapped
+for DMA later, in sa_init_sc(). sa_free_ctx_info() unmaps it
+unconditionally, so freeing a tfm that was never used calls
+dma_unmap_single() with sc_phys == 0. SA2UL is not DMA-coherent, so
+this invalidates the cache lines of physical address 0, which is not in
+the linear map, and the kernel oopses in dcache_inval_poc(). iwd hits
+this at start-up when it probes the AF_ALG hash algorithms.
+
+Unmap the context only if it was mapped, and clear sc_phys afterwards.
+
+Upstream-Status: Pending
+Signed-off-by: ASBelikov <asbelikov1@gmail.com>
+---
+ drivers/crypto/sa2ul.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/crypto/sa2ul.c b/drivers/crypto/sa2ul.c
+index 093b67ac120b..def0afbc850c 100644
+--- a/drivers/crypto/sa2ul.c
++++ b/drivers/crypto/sa2ul.c
+@@ -1151,7 +1151,11 @@ static void sa_free_ctx_info(struct sa_ctx_info *ctx,
+ 
+ 	if (ctx->sc) {
+ 		memzero_explicit(ctx->sc, SA_CTX_MAX_SZ);
+-		dma_unmap_single(dev, ctx->sc_phys, SA_CTX_MAX_SZ, DMA_BIDIRECTIONAL);
++		/* sa_init_sc() maps the context on first use: a tfm freed before it has no mapping */
++		if (ctx->sc_phys) {
++			dma_unmap_single(dev, ctx->sc_phys, SA_CTX_MAX_SZ, DMA_BIDIRECTIONAL);
++			ctx->sc_phys = 0;
++		}
+ 		mempool_free(ctx->sc, data->sc_pool);
+ 		ctx->sc = NULL;
+ 	}

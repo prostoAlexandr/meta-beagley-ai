@@ -35,3 +35,4 @@ repos:
     layers:
       meta-ti-bsp:
       meta-beagle:
+      meta-ti-extras:

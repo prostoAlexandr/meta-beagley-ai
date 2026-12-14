@@ -1,0 +1,40 @@
+From 31c37f9dfa99ad3df46b9205bbf23dfc84882a9e Mon Sep 17 00:00:00 2001
+From: ASBelikov <asbelikov1@gmail.com>
+Date: Mon, 14 Dec 2026 00:51:36 +0500
+Subject: [PATCH] wifi: cc33xx: allow RX block ack sessions in STA and AP modes
+
+The expression that sets wlvif->ba_support is inverted against its
+comment and against wlcore, which this driver derives from: it is true
+for every BSS type except STA and AP. With ba_support false,
+cc33xx_op_ampdu_action() rejects IEEE80211_AMPDU_RX_START with
+-EOPNOTSUPP, mac80211 declines the ADDBA request of the access point,
+and every frame is received without aggregation.
+
+On a BeagleY-AI (CC3301, 2.4 GHz, 20 MHz, HE-MCS 7) the TCP receive
+rate goes from 15 to 36 Mbit/s with this change.
+
+The same change is in TI's standalone driver package CC33XX-LINUX-MPU
+1.0.2.17 (driver 1.7.4.257, firmware 1.7.14.389), but not in the
+ti-linux-6.12.y / ti-linux-6.18.y kernel branches.
+
+Upstream-Status: Backport [TI CC33XX-LINUX-MPU 1.0.2.17]
+Signed-off-by: ASBelikov <asbelikov1@gmail.com>
+---
+ drivers/net/wireless/ti/cc33xx/init.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/ti/cc33xx/init.c b/drivers/net/wireless/ti/cc33xx/init.c
+index ff1fab1e0104..30e41d9f54ed 100644
+--- a/drivers/net/wireless/ti/cc33xx/init.c
++++ b/drivers/net/wireless/ti/cc33xx/init.c
+@@ -63,8 +63,8 @@ static void cc33xx_set_ba_policies(struct cc33xx *cc, struct cc33xx_vif *wlvif)
+ 	cc->ba_rx_session_count = 0;
+ 
+ 	/* BA is supported in STA/AP modes */
+-	wlvif->ba_support = (wlvif->bss_type != BSS_TYPE_AP_BSS &&
+-				wlvif->bss_type != BSS_TYPE_STA_BSS);
++	wlvif->ba_support = (wlvif->bss_type == BSS_TYPE_AP_BSS ||
++				wlvif->bss_type == BSS_TYPE_STA_BSS);
+ }
+ 
+ /* vif-specifc initialization */

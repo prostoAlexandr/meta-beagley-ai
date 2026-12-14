@@ -1,0 +1,14 @@
+# Wi-Fi client on wlan0 (CC33xx): DHCP from the access point
+[Match]
+Name=wlan0
+
+[Link]
+# Wi-Fi is optional: do not hold network-online.target without it
+RequiredForOnline=no
+
+[Network]
+DHCP=yes
+
+[DHCP]
+# Higher than Ethernet (10, or 0 for the kernel ip= route with NFS root): the default route stays on eth0
+RouteMetric=20

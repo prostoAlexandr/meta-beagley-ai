@@ -115,6 +115,10 @@ Call trace:
 ```
 
   The deferred release of a device link drops the last reference to a platform device, and `kfree()` gets a pointer that is not a kernel address (`0x000000e6…`): the device memory was already freed or overwritten, so a use-after-free or a double free in the `cdns3-ti` remove path together with device links (probably those of `onboard-usb-dev`). Not a bug report: a real example for reading an oops (a crash in a worker thread, far from the code that caused it) and for KASAN, which should print the stacks of the allocation and of the first free.
+* **Two real bugs already found and fixed (Lab 20, 2026-12-13):** both in TI's vendor tree, both fixed by patches in our layer; good material to replay with the tools of this lab.
+  * **An oops from user space, `sa2ul`:** `iwd` binds an `AF_ALG` hash socket, the kernel frees the unused tfm, and `sa_free_ctx_info()` does `dma_unmap_single()` of a buffer that was never mapped (`sc_phys = 0`) → `Unable to handle kernel paging request at virtual address ffff0abac0000140`, `pc : dcache_inval_poc`, `Comm: iwd`, `Tainted: D` after the first one. Read from the stack and the registers (`x0` = the linear-map address of physical 0, size `0x160` = `SA_CTX_MAX_SZ`). Patch `0001-crypto-sa2ul-do-not-unmap-a-context-that-was-never-m.patch`. Replay: revert the patch in a `devtool` tree and catch the bad unmap earlier with `CONFIG_DMA_API_DEBUG`.
+  * **A silent bug, `cc33xx`:** no message at all, only a Wi-Fi download at a fifth of the radio rate: an inverted condition refused RX aggregation (`ba_support`). Found by ruling things out (power save, chip sleep, CPU, SDIO bus, TCP) and reading the source; confirmed with a module built out of tree. Patch `0001-wifi-cc33xx-allow-RX-block-ack-sessions-in-STA-and-A.patch` (a backport from TI's CC33XX-LINUX-MPU 1.0.2.17). Replay: find it with ftrace on `cc33xx_op_ampdu_action` (the `-EOPNOTSUPP` for `IEEE80211_AMPDU_RX_START`) instead of reading the code.
+  * Also seen in Lab 20: a `WARNING` in `rcu_note_context_switch` from `btti_uart` at every boot, probably a sleeping call under RCU on `PREEMPT_RT`; it belongs to "Bluetooth LE of the CC33xx module", but `DEBUG_ATOMIC_SLEEP` and lockdep of this lab are the tools for it.
 
 **Plan:**
 - Yocto side first: a debug kernel without changing the normal one. A `debug.cfg` fragment (`DEBUG_INFO_DWARF5`, `GDB_SCRIPTS`, `KASAN` generic, `UBSAN`, `DEBUG_KMEMLEAK`, `PROVE_LOCKING`, `DEBUG_ATOMIC_SLEEP`, `LKDTM=m`, `KGDB`, `KGDB_SERIAL_CONSOLE`, `KGDB_KDB`) enabled only from a kas overlay file (`kas-project.yml:kas-debug.yml`), with its own `CONFIG_LOCALVERSION` (`-beagley-dbg`): KASAN changes the module ABI without changing `vermagic` otherwise, so modules of the normal kernel must refuse to load. Check every option in `build/.config` (Lab 11). Compare `Image` size, boot time and free memory with the normal kernel; boot it over TFTP + NFS with its own rootfs (Lab 14).
@@ -166,6 +170,31 @@ Call trace:
 
 ---
 
+## Package management: package formats and a package feed
+
+**Goal:** install and update packages built by our Yocto on the running board, without writing a new SD card or replacing the NFS rootfs, and understand how Yocto turns recipes into packages and packages into an image.
+
+**Background** (from Lab 20, checked 2026-12-13):
+
+* A recipe produces several **packages**: `do_install` fills `${D}` (`image/`), `do_package` splits it into `packages-split/<pkg>` by `PACKAGES` (default in `poky/meta/conf/bitbake.conf:327`) and `FILES:<pkg>`, `do_package_write_rpm` writes `tmp/deploy/rpm/<arch>/*.rpm`, and the image's `do_rootfs` installs `IMAGE_INSTALL` and its `RDEPENDS` / `RRECOMMENDS` with `dnf`. `IMAGE_INSTALL` lists packages, not recipes.
+* poky has three package formats: `package_rpm`, `package_deb`, `package_ipk` (`classes-global/package_*.bbclass`, backends in `lib/oe/package_manager/{rpm,deb,ipk}/`, `classes-recipe/rootfs_*.bbclass`). We use `PACKAGE_CLASSES ?= "package_rpm"` from `poky.conf:33`. Several classes can be listed; the first one sets `IMAGE_PKGTYPE` and builds the image.
+* The board has no package manager today: our image has only `debug-tweaks` in `IMAGE_FEATURES`, so `rootfs.py:310–314` removes the package database from the rootfs (`remove_packaging_data()`). The ways to change the board now are `make sd`, `make deploy` (NFS), `devtool deploy-target` (Lab 7) and `scp`.
+* The format is chosen for the whole image, not per package: a package manager resolves dependencies against its database of installed packages. Packages of another format next to an rpm image (for example pacman, with `/var/lib/pacman/local`) would see an empty database. A new format would need all the parts rpm has: a package class (`package_rpm.bbclass` is 793 lines), a `lib/oe/package_manager/` backend for rootfs, SDK and manifest, a `rootfs_*.bbclass` and the package manager recipes for target and native; there is no pacman support in our layers.
+* With `package-management` in `IMAGE_FEATURES` the image gets `ROOTFS_PKGMANAGE` (`rpm dnf` for rpm, `opkg` for ipk, `dpkg apt` for deb) and keeps its database, and `PACKAGE_FEED_URIS` / `PACKAGE_FEED_BASE_PATHS` / `PACKAGE_FEED_ARCHS` are written into the package manager configuration (`rootfs.py:92–97`).
+
+**Plan:**
+- Trace one recipe from `do_install` to the image: `packages-split/`, `tmp/pkgdata/beagley-custom/runtime/<pkg>` (`FILES_INFO`, `RDEPENDS`), the `.rpm` in `tmp/deploy/rpm/`, the rootfs manifest. Why `-dev` / `-dbg` exist empty (`ALLOW_EMPTY`) and the other empty packages are skipped.
+- Add `package-management` to `IMAGE_FEATURES` and `PACKAGE_FEED_URIS = "http://10.42.0.1:8000"` (the host on the Ethernet link), rebuild, measure the rootfs size against before. On the board: `rpm -qa | wc -l`, the repository files in `/etc/yum.repos.d/`.
+- On the host: `bitbake package-index`, serve `build/tmp/deploy/rpm` with `python3 -m http.server 8000`.
+- On the board: `dnf install` a package that is not in the image (for example `iperf3` from `meta-oe`, or `htop`), with its dependencies.
+- Change a recipe of our layer (for example `power-watcher`), rebuild it, `bitbake package-index`, `dnf upgrade` on the board. See why a rebuild with the same `PV-PR` is not offered as an update, and how the PR service (`PRSERV_HOST`) raises the revision automatically.
+- Compare with `package_ipk` + `opkg`: put `package_ipk` first in `PACKAGE_CLASSES`, compare the size of the package manager on the board (`dnf` needs Python), the speed and the commands; decide which format to keep.
+- Optional: sign the feed (`PACKAGE_FEED_GPG_NAME`, `PACKAGE_FEED_GPG_PASSPHRASE_FILE`).
+
+**Done when:** a package that is not in the image is installed on the running board from the host feed with its dependencies, a changed recipe reaches the board with `dnf upgrade` (or `opkg upgrade`) without a new image, the cost of `package-management` in rootfs size is measured, and the choice of package format is written down. This lab is the base of "System updates and the duplicated kernel / DTBs".
+
+---
+
 ## Reading the vendor BSP (meta-ti)
 
 **Goal:** understand what meta-ti sets up for the BeagleY-AI, instead of treating it as magic.
@@ -191,8 +220,7 @@ Call trace:
 **Background (known issue):** the kernel and DTBs exist in two copies. U-Boot boots `Image` and `dtb/ti/*.dtb` from the FAT partition, which wic fills from `DEPLOY_DIR_IMAGE` (`IMAGE_BOOT_FILES`) at image build time. The packages `kernel-image-image` (`MACHINE_ESSENTIAL_EXTRA_RDEPENDS` in meta-ti `k3.inc`) and `kernel-devicetree` (`ti-soc.inc`) also install them into the rootfs `/boot`, which nothing reads at boot. Updating the kernel package on the target would change only `/boot`, and the old kernel would still boot. Since Lab 11 trimmed the modules, this `/boot` copy (47 MiB) is the largest part of the rootfs (139 MiB). Since Lab 15 the 40 kernel overlays are in two copies as well: `dtb/overlays/` on the FAT partition (`BEAGLEY_KERNEL_OVERLAYS`) and `/boot/dtb/ti/` in the rootfs.
 
 **Plan:**
-- Add `package-management` to `IMAGE_FEATURES`, pick the package format (`PACKAGE_CLASSES`) and serve a package feed from the host.
-- Update a simple package (for example `ninvaders`) on the board from the feed.
+- Use the package feed from "Package management: package formats and a package feed" (done first): `package-management`, the chosen `PACKAGE_CLASSES`, the host feed.
 - Make the kernel and DTB packages land where U-Boot reads them: for example install them into `/boot/firmware`, or post-install them onto the FAT partition. Remove the duplicate copy.
 - Compare with the TI Edge AI image (Lab 19, Step 5): its FAT has only the bootloaders and `uEnv.txt`; U-Boot loads `Image` and the DTB straight from the ext4 partition (`bootpart=1:2`, `bootdir=/boot`, `get_kern_mmc=load mmc ${bootpart} ${loadaddr} ${bootdir}/${name_kern}`), without bootstd, so the kernel package in `/boot` is the one that boots and there is no copy. Decide whether a `uEnv.txt` / boot script that does the same (keeping extlinux and the `safe` label) is simpler than putting the packages on FAT.
 - Optional follow-up: look at full-image A/B updates (SWUpdate, RAUC, Mender).
@@ -234,6 +262,7 @@ The kernel is also tied to our two config fragments (a renamed or removed option
   - **Board:** `dmesg | grep -i -E 'probe|fail|error'`, `cat /sys/kernel/debug/devices_deferred`, the bound drivers and `lsmod` against the 6.12 reference.
 - Overlays against the new base DTB (skipped in Lab 15): our `beagley-overlays` are built without the base, so a renamed label or node shows up only at boot. Apply them to the new base on the host with `fdtoverlay` (Lab 15, Step 2). For overlays kept in the kernel tree (`.dtso` + `dtb-$(CONFIG_ARCH_K3)` line in `arch/arm64/boot/dts/ti/Makefile`, `KERNEL_DEVICETREE:append`: bb_org-6_12 has a fixed list), a composite `<name>-dtbs := <base>.dtb <overlay>.dtbo` makes the kernel build apply them and fail on a broken one.
 - Check the rest: the Lab 11 check loop for both fragments (the defconfig changes too: TI uses `defconfig` + `ti_arm64_prune.config` instead of `bb.org_defconfig`), `KERNEL_DEVICETREE` and the DTB path in `extlinux.conf`, the overlays (rebuilt from the new base DTS), the GPU driver build.
+- Our kernel patches (`recipes-kernel/linux/files/`, all in `SRC_URI` of `linux-bb.org_%.bbappend`) must be checked one by one against the new tree: `0001-mfd-tps65219-...` (Lab 12: does power-off still need it?); `0001-crypto-sa2ul-...` (Lab 20: on TI `ti-linux-6.18.y` and mainline `sa2ul` still uses `dma_pool`, so the bug and the patch may be gone; check the new `sa_free_ctx_info()`); `0001-wifi-cc33xx-...` (Lab 20: the same inverted `ba_support` is in TI `ti-linux-6.18.y`, mainline has no `cc33xx`). A patch that no longer applies fails `do_patch`; one that applies but is no longer needed must be removed by hand. Re-run the Lab 20 checks: no oops when `iwd` starts, `iperf3 -R` over Wi-Fi about 35 Mbit/s.
 - On the board: `uname -r`, Ethernet, Wi-Fi/Bluetooth, USB, HDMI/audio, the fan.
 
 **Done when:** the board boots the newer kernel from our image with the old one still selectable in the menu, the fragments and the Device Tree are verified (`dtbs_check`, no unexpected deferred devices), and every difference in hardware support against the 6.12 reference is either fixed or documented.
@@ -348,14 +377,14 @@ The kernel is also tied to our two config fragments (a renamed or removed option
 
 ## Series: TI firmware and accelerators (overview, not a lab)
 
-The hardware blocks that work in the TI Edge AI SDK image (C7x DSP / MMA "NPU", GPU, Wi-Fi) do not work in our image. The kernel side mostly exists already: the image has `kernel-module-ti-k3-dsp-remoteproc`, `kernel-module-ti-k3-r5-remoteproc` and `kernel-module-cc33xx-sdio`. What is missing is the **firmware and the user-space parts**, which are partly proprietary (TI licenses). Each block is a separate lab, one at a time:
+The hardware blocks that work in the TI Edge AI SDK image (C7x DSP / MMA "NPU", GPU, Wi-Fi) do not work in our image (Wi-Fi does since Lab 20). The kernel side mostly exists already: the image has `kernel-module-ti-k3-dsp-remoteproc`, `kernel-module-ti-k3-r5-remoteproc` and `kernel-module-cc33xx-sdio`. What is missing is the **firmware and the user-space parts**, which are partly proprietary (TI licenses). Each block is a separate lab, one at a time:
 
 | Order | Lab | Where the recipes are | Depends on |
 |---|---|---|---|
 | 0 | Lab 19: Layer map: BSP, distro and the vendor images (done) | — | — |
 | 1 | TI remote cores: C7x and R5F firmware through remoteproc | `meta-ti-bsp` | Lab 19 |
 | 2 | GPU: the PowerVR Rogue driver from TI | `meta-ti-bsp` | Lab 19 |
-| 3 | Wi-Fi: the CC33xx module through meta-ti-extras | `meta-ti-extras` (same `meta-ti` repository) | Lab 19 |
+| 3 | Lab 20: Wi-Fi: the CC33xx module through meta-ti-extras (done); next: Bluetooth LE of the CC33xx module | `meta-ti-extras` (same `meta-ti` repository) | Lab 19 |
 | 4 | NPU: inference on the C7x + MMA (TIDL) | TI Edge AI SDK layers, not in `meta-ti` | Lab 19, remote cores, "Reading the vendor BSP" |
 
 Labs 1–3 do not depend on each other. Common to all of them:
@@ -420,38 +449,36 @@ Labs 1–3 do not depend on each other. Common to all of them:
 
 ---
 
-## Wi-Fi: the CC33xx module through meta-ti-extras
+## Bluetooth LE of the CC33xx module
 
-**Goal:** bring up Wi-Fi on the BeagleY-AI (TI CC33xx, the BM3301 module) from our image: add a second layer of the vendor repository, install the firmware and tools, and connect to a WPA2 network at boot.
+**Goal:** use the Bluetooth Low Energy part of the same CC3301 chip that gives us Wi-Fi (Lab 20): find which transport the chip uses for BLE on the BeagleY-AI, bring up `hci0` with the right driver, scan for and talk to a BLE device from our image, and look at the kernel warning that the TI Bluetooth driver prints at boot.
 
-**Background** (checked 2026-12-10):
+**Background** (checked 2026-12-14):
 
-* The kernel driver is there: `kernel-module-cc33xx-sdio` is in the image.
-* The firmware and tools are in **`meta-ti-extras`**: `cc33xx-fw` (`LICENSE = "TI-TSPA"`, installs `/lib/firmware/ti-connectivity/*`), `cc33conf`, `cc33xx-target-scripts`, `cc33calibrator`. `meta-ti-extras` is a layer of the **same `meta-ti` repository** that kas already clones; only its name is missing from the `layers:` list of `meta-ti` in `kas-project.yml`, so `kas-project.lock.yml` does not change.
-* The connection itself needs `iw`, `wpa-supplicant` and a regulatory database (`wireless-regdb`) from poky, and a network configuration (systemd-networkd, Lab 13).
-* **Four recipes, three git repositories** (found in the Layer Index in Lab 19, read 2026-12-12). None of them depends on another (no `DEPENDS` / `RDEPENDS` between them), so each one has to be chosen on its own:
+* The chip offers BLE over two transports, and our kernel has a driver for each:
+  * **SDIO:** the CC33xx exposes a second SDIO function of Bluetooth class (`SDIO_CLASS=02`, `SDIO_ID=0097:4077`). Today the generic `btsdio` (`CONFIG_BT_HCIBTSDIO=m`) binds to it and creates `hci0`. TI's own driver for this path is `btti_sdio` ("TI cc33xx BLE-over-SDIO driver", `drivers/bluetooth/btti_sdio.c`), but `CONFIG_BT_TI` is not set. The TI Edge AI image uses `btti_sdio` and a `bt-enable.service` (Lab 19, Step 6).
+  * **UART:** the BeagleY-AI DTS has `&main_uart6 { bluetooth { compatible = "ti,cc33xx-bt"; cc33xx-supply = <&wlan_en>; max-speed = <115200>; } }` (`k3-am67a-beagley-ai.dts:481–493`), served by `btti_uart` (`CONFIG_BT_TI_UART=m`, loaded at boot).
+* `cc33xx-conf.bin` (from `cc33xx-fw`) has `EnableBle = 01`, `BleUartBaudrate = 115200`, `EnableUartFlowCtrl = 01`, and the Wi-Fi driver has a `ble_enable` file in its debugfs (`/sys/kernel/debug/ieee80211/phy0/cc33xx/`). The Bluetooth address is the Wi-Fi base address + 1 (`cmd_set_bd_addr()`, Lab 20 Step 5), so `wlan-mac` changes it too.
+* The kernel has `CONFIG_BT_LE=y`, `CONFIG_BT_DEBUGFS=y`; user space has nothing: no BlueZ in the image (poky `bluez5_5.72.bb`: `bluetoothd`, `bluetoothctl`, `btmgmt`).
+* **A kernel warning at every boot** (Lab 20, 2026-12-14), from the state machine of `btti_uart` that switches the chip supply (`btti serial0-0: SM: Got EVENT_REGULATOR_ENABLE ... STATE_HW_ON`, several times around 14.7 s):
 
-| Recipe (`PV`) | Source (`git.ti.com/cc33xx-wlan/...`) | License | Installs | Build deps |
-|---|---|---|---|---|
-| `cc33xx-fw` (1.7.0.323) | `cc33xx-fw.git` | `TI-TSPA` (binary) | `/lib/firmware/ti-connectivity/*` via the repository's `make install` | — |
-| `cc33conf` (1.7.0.120) | `cc33xx-utils.git`, subdirectory `cc33conf` | `BSD-3-Clause` | `/usr/sbin/cc33conf/`: the tool `cc33xxconf`, `default.conf`, `cc33xx-conf.ini`, `dictionary.txt`, `conf.h` | — |
-| `cc33calibrator` (1.0.0.50) | `cc33xx-utils.git` (another `SRCREV`), subdirectory `cc33calibrator` | `BSD-3-Clause` | `/usr/bin/cc33calibrator` | `libnl` (nl80211 test mode) |
-| `cc33xx-target-scripts` (git) | `cc33xx-target-scripts.git` | `BSD-3-Clause` | every `*.*` file of the repository into `/usr/share/cc33xx/` | — |
+```text
+WARNING: CPU: 1 PID: 77 at /kernel/rcu/tree_plugin.h:331 rcu_note_context_switch+0x2a4/0x2c8
+CPU: 1 UID: 0 PID: 77 Comm: kworker/1:1 Tainted: G           O       6.12.57-beagley-ti #1
+Workqueue: events btti_uart_sm_work [btti_uart]
+```
 
-  **Seen on the board in Lab 19 (Step 6):** on our image the driver loads but fails: `could not get configuration binary ti-connectivity/cc33xx-conf.bin`, `could not get container ti-connectivity/cc33xx_2nd_loader.bin`, `FW download failed`, no `wlan0`. On the TI Edge AI image the firmware loads and `wlan0` appears (only the optional `cc33xx-nvs.bin` is missing). Bluetooth: `btsdio` and `btti_uart` on ours, `btti_sdio` (`TI cc33xx BLE-over-SDIO driver`) and `bt-enable.service` on the TI image. BeagleBoard.org Debian ships its own `bbb.io-cc33xx-1.0.2.10-firmware` and uses `iwd`.
-
-  The in-kernel driver (`drivers/net/wireless/ti/cc33xx/`, `CONFIG_CC33XX=m`, `CONFIG_CC33XX_SDIO=m`) requests from `/lib/firmware/ti-connectivity/`: `cc33xx_2nd_loader.bin` and `cc33xx_fw.bin` (`boot.h:15–16`, `MODULE_FIRMWARE` in `main.c:5822–5823`), and the configuration `cc33xx-conf.bin` plus the optional `cc33xx-nvs.bin` (`sdio.c:308–309`). Expectation to check: only `cc33xx-fw` is needed at run time; `cc33conf` edits `cc33xx-conf.bin` (antenna, regulatory and RF parameters) and is needed only if the default file does not fit the BeagleY-AI module; `cc33calibrator` is an RF test / production tool; the target scripts are TI examples (AP / station setup). The TI Edge AI image installs all four (Lab 19, Step 7.3).
+  `rcu_note_context_switch()` warns when a task schedules away inside an RCU read-side critical section. On `PREEMPT_RT` spinlocks become sleeping locks, so code that is fine on a normal kernel can block inside `rcu_read_lock()` there: likely a TI driver bug on RT, like the two TI bugs of Lab 20 (`sa2ul`, `cc33xx`).
 
 **Plan:**
-- Before: on the board `dmesg | grep -i -E 'cc33|sdio|mmc'`, `ls /sys/bus/sdio/devices/`, `ip link`, `modinfo cc33xx | grep firmware` (which files the driver requests). Is the SDIO controller and the Wi-Fi node enabled in the BeagleY-AI DTS?
-- Add `meta-ti-extras` to `kas-project.yml`. Check `bitbake-layers show-layers`, its `LAYERDEPENDS`, and what else the layer changes (`show-appends`, `show-overlayed`): a new layer may bring `.bbappend` files that change other recipes of our image.
-- The four CC33xx recipes: why TI splits them (binary firmware under `TI-TSPA` vs open-source tools under BSD, different release cycles, run-time vs factory / debug use), and why two recipes fetch the same `cc33xx-utils.git` at different `SRCREV`s. Build all four (`bitbake cc33xx-fw cc33conf cc33calibrator cc33xx-target-scripts`), list what each installs (`oe-pkgdata-util list-pkg-files <pkg>`), read the `README` of `cc33conf` and the scripts, and compare `/lib/firmware/ti-connectivity/` with the files the driver requests (`modinfo cc33xx | grep firmware`, `dmesg` on the board). For each recipe write down: needed by us or not, and for what. Check on the TI Edge AI image which of them its systemd units or scripts actually use.
-- Add `cc33xx-fw` and only the tools that the previous step showed to be needed, plus `iw`, `wpa-supplicant`, `wireless-regdb-static`, to the image. Check the `TI-TSPA` license.
-- Network configuration: a systemd-networkd `.network` file for `wlan0` and `wpa_supplicant@wlan0.service`. The SSID and the password must not be in the repository: decide where they come from (a file created on the board, a file outside git).
-- On the board: the firmware loads, `iw dev`, `iw wlan0 scan`, connect, DHCP, `ping`; throughput with `iperf3` against Ethernet.
-- Optional: Bluetooth LE of the CC33xx.
+- Before: `dmesg | grep -i -E 'btti|bluetooth|hci'`, `cat /sys/class/bluetooth/hci0/device/uevent` (which driver owns `hci0`), `ls /sys/bus/sdio/devices/`, `ls /sys/bus/serial/devices/`; read the full warning with its call trace.
+- Decide the transport: SDIO (`btsdio` or `btti_sdio`) or UART (`btti_uart`), and why the BeagleY-AI DTS describes the UART. Compare with the TI image and with BeagleBoard.org Debian (which driver binds there).
+- Add BlueZ (`bluez5`) to the image; `bluetoothctl show`, `power on`, `scan le`; read a BLE sensor or a phone (`gatt` menu), or advertise from the board.
+- If `btti_sdio` is the right driver: enable `CONFIG_BT_TI` in a fragment, check `build/.config` (Lab 11), and prevent `btsdio` from taking the function first.
+- The warning: find the `rcu_read_lock()` / spinlock around the sleeping call in `btti_uart.c` (`btti_uart_sm_work`), confirm with `CONFIG_DEBUG_ATOMIC_SLEEP` or lockdep (see "Kernel bugs and how to find them"), fix with a patch in our layer if it is ours to fix, or disable the unused transport.
+- Coexistence: BLE and Wi-Fi share the 2.4 GHz radio; measure `iperf3` over `wlan0` with and without a BLE scan running.
 
-**Done when:** `wlan0` comes up at boot from our image, connects to a WPA2 network with credentials that are not stored in the repository, gets an address and passes traffic, and its throughput is measured.
+**Done when:** `hci0` is served by the driver chosen for a stated reason, `bluetoothctl` finds and talks to a BLE device from our image, the boot warning is explained (and fixed or avoided), and the effect of BLE on the Wi-Fi throughput is measured.
 
 ---
 
@@ -576,12 +603,12 @@ The plan goes from the foundation (what boots) to the build system on top of it 
 | 3 | Yocto core concepts: task pipeline, packages vs deploy, sstate | Labs 2–4, Lab 10 | Build analysis |
 | 4 | Variables, overrides, layers | Labs 2, 4–6, 9 | Variables, overrides and layer priorities |
 | 5 | Vendor BSP (meta-ti) | Lab 6 (`k3r5`), Lab 19 (layer map) | Reading the vendor BSP; Making our layer Yocto Project Compatible |
-| 6 | System updates | | System updates; then A/B updates |
+| 6 | System updates | | Package management; System updates; then A/B updates |
 | — | Developer tools | Lab 7 (devtool), Lab 8 (SDK) | Kernel bugs and how to find them |
 | — | Kernel and security | Lab 5, Lab 11, Lab 12, Lab 16 | Updating the kernel version; TrustZone and OP-TEE; FIT images and verified boot; OpenSSH; Kernel audit |
-| — | Image content and hardware enablement | Lab 17, Lab 18 | TI remote cores; GPU (Rogue); Wi-Fi (CC33xx); NPU (TIDL) |
+| — | Image content and hardware enablement | Lab 17, Lab 18, Lab 20 (Wi-Fi) | TI remote cores; GPU (Rogue); Bluetooth LE (CC33xx); NPU (TIDL) |
 | — | Real time: Linux and the R5F cores | | PREEMPT_RT in our kernel; Zephyr on the R5F real-time core |
-| — | Networking | Lab 13 | |
+| — | Networking | Lab 13, Lab 20 | |
 
 ### How to investigate on your own
 

@@ -1,0 +1,109 @@
+#!/bin/sh
+# wlan-mac: show or choose the MAC address of the CC33xx Wi-Fi (wlan0).
+# The cc33xx driver reads ti-connectivity/cc33xx-nvs.bin at probe:
+#   no file            -> factory address from the chip eFuse
+#   00:00:00:00:00:01  -> random address at every probe
+#   any other 6 bytes  -> this address
+# The Bluetooth address of the chip follows: base address + 1.
+# Usage: wlan-mac                     show the current address and mode
+#        wlan-mac factory|random      choose the mode and restart the driver
+#        wlan-mac set XX:XX:XX:XX:XX:XX
+NVS=/lib/firmware/ti-connectivity/cc33xx-nvs.bin
+# The SDIO controller of the Wi-Fi module: sdhci2 (k3-am62p-j722s-common-main.dtsi)
+SDIO_DEV=fa20000.mmc
+SDIO_DRV=/sys/bus/platform/drivers/sdhci-am654
+IFACE=wlan0
+
+usage() {
+	echo "Usage: $0 [factory | random | set XX:XX:XX:XX:XX:XX]" >&2
+	exit 1
+}
+
+# The NVS file as xx:xx:xx:xx:xx:xx, empty if there is no file
+nvs_mac() {
+	[ -f "$NVS" ] || return 0
+	hexdump -v -e '1/1 "%02x:"' "$NVS" | sed 's/:$//'
+}
+
+show() {
+	cur=$(cat /sys/class/net/$IFACE/address 2>/dev/null || echo "no $IFACE")
+	nvs=$(nvs_mac)
+	case "$nvs" in
+	"")                mode="factory (no $NVS)" ;;
+	00:00:00:00:00:00) mode="factory (NVS 00:00:00:00:00:00)" ;;
+	00:00:00:00:00:01) mode="random (NVS 00:00:00:00:00:01)" ;;
+	??:??:??:??:??:??) mode="set (NVS $nvs)" ;;
+	*)                 mode="factory (NVS of a wrong size, ignored by the driver)" ;;
+	esac
+	echo "$IFACE: $cur, mode: $mode"
+}
+
+# Write a MAC address as 6 raw bytes
+write_nvs() {
+	mkdir -p "${NVS%/*}"
+	bytes=
+	for h in $(echo "$1" | tr ':' ' '); do
+		bytes="$bytes\\$(printf '%03o' $((0x$h)))"
+	done
+	printf "$bytes" > "$NVS"
+}
+
+# Unbind and bind the SDIO controller: the driver probes again, loads the
+# firmware and reads the NVS file. The interface is a new one after that:
+# restore its UP state and wpa_supplicant if they were there before.
+restart_driver() {
+	wpa=
+	up=
+	systemctl -q is-active wpa_supplicant@$IFACE 2>/dev/null && wpa=1
+	if [ -e /sys/class/net/$IFACE ]; then
+		[ $(($(cat /sys/class/net/$IFACE/flags) & 1)) -ne 0 ] && up=1
+		[ -n "$wpa" ] && systemctl stop wpa_supplicant@$IFACE
+		# Down while the card is still there: the driver disables its role in
+		# the firmware now, not during the unbind when SDIO writes fail
+		ip link set $IFACE down
+	fi
+	echo $SDIO_DEV > $SDIO_DRV/unbind
+	sleep 1
+	echo $SDIO_DEV > $SDIO_DRV/bind
+	for i in $(seq 20); do
+		[ -e /sys/class/net/$IFACE ] && break
+		sleep 0.5
+	done
+	[ -e /sys/class/net/$IFACE ] || { echo "$IFACE did not come back, see dmesg" >&2; exit 1; }
+	[ -n "$up" ] && ip link set $IFACE up
+	[ -n "$wpa" ] && systemctl start wpa_supplicant@$IFACE
+	show
+}
+
+case "$1" in
+"")
+	show
+	;;
+factory)
+	rm -f "$NVS"
+	restart_driver
+	;;
+random)
+	write_nvs 00:00:00:00:00:01
+	restart_driver
+	;;
+set)
+	mac=$(echo "$2" | tr 'A-F' 'a-f')
+	echo "$mac" | grep -Eq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || usage
+	case "$mac" in
+	00:00:00:00:00:0[01])
+		echo "$mac is reserved by the driver: use factory or random" >&2
+		exit 1
+		;;
+	esac
+	if [ $((0x${mac%%:*} & 1)) -ne 0 ]; then
+		echo "$mac is a multicast address: the first byte must be even" >&2
+		exit 1
+	fi
+	write_nvs "$mac"
+	restart_driver
+	;;
+*)
+	usage
+	;;
+esac

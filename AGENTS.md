@@ -54,7 +54,8 @@ documentation or the "Known issues" list up to date.
 | Companion R5 machine | `beagley-custom-k3r5` — **required**, the meta-ti `k3r5` multiconfig looks up `${MACHINE}-k3r5` |
 | DISTRO | `beagley-distro` (poky + systemd, usrmerge, pam) |
 | Image (kas target) | `beagley-ai-image` (based on core-image-minimal) |
-| Kernel | `linux-bb.org` (bbappend `linux-bb.org_%.bbappend`, fragments `enable-extra-options.cfg` and `disable-unused.cfg` via `KERNEL_CONFIG_FRAGMENTS`) |
+| Kernel | `linux-bb.org` (bbappend `linux-bb.org_%.bbappend`, fragments `enable-extra-options.cfg` and `disable-unused.cfg` via `KERNEL_CONFIG_FRAGMENTS`; patches `mfd: tps65219`, `crypto: sa2ul`, `wifi: cc33xx` in `files/`, made with `devtool modify` / `devtool finish`) |
+| Wi-Fi | CC33xx on `sdhci2` (`fa20000.mmc`): firmware `cc33xx-fw` from `meta-ti-extras`, client `iwd` (`[DriverQuirks] DefaultInterface=cc33xx_driver` keeps the name `wlan0`), `wlan-client` (`80-wlan0.network`), `wlan-mac`; SSID and password only on the board, never in the repository |
 | Bootloader | U-Boot `bb.org` + extlinux on the FAT partition (`extlinux-conf`), SD layout `sdimage-2part.wks` |
 | DT overlays | ours: `beagley-overlays` (`inherit devicetree`), FAT `dtb/beagley-overlays/`; kernel overlays: FAT `dtb/overlays/` (`BEAGLEY_KERNEL_OVERLAYS` in the machine); base DTB: FAT `dtb/ti/` |
 
