@@ -24,9 +24,9 @@ of `/srv/tftp` do not work: files must be copied in, or bind-mounted.
 
 ## Install
 
-`make deploy` (target `pxe-menu`) installs the PXE menu and the MAC symlink if they are missing. It never
-overwrites an existing menu: if it differs from the copy here, it prints the `diff` command, so copy the
-host edits here first. The rest by hand:
+`make deploy` (target `pxe-menu`) keeps the PXE menu and the MAC symlink in sync with the copies here: a
+missing file is installed, a different one is replaced. Edit the menu here (its
+history is in git), not on the host, or the next deploy undoes the change. The rest by hand:
 
 ```sh
 sudo install -D -m 0644 etc/NetworkManager/dnsmasq-shared.d/beagley.conf /etc/NetworkManager/dnsmasq-shared.d/beagley.conf

@@ -65,7 +65,7 @@ runcon:
 # Serve the current build for a network boot:
 #   - TFTP: the deploy directory is bind-mounted read-only at $(TFTP_DIR), so
 #     every later rebuild is served at once (no copy, nothing stale); the PXE
-#     menu from host-config/ is installed if missing (pxe-menu);
+#     menu is kept in sync with host-config/ (pxe-menu);
 #   - NFS: the rootfs tarball is unpacked into nfs/ in the repository (not
 #     tracked by git); $(NFS_LINK) is a symlink to it, created if missing.
 # The mount does not survive a host reboot: run `make deploy` again.
@@ -87,20 +87,22 @@ deploy-tftp: pxe-menu
 	fi
 
 # PXE boot menu from host-config/ (tftpd --secure chroots into $(TFTP_ROOT), so
-# a symlink to the repository would not work: copy). Install the files that are
-# missing; never overwrite an existing menu, only report that it differs, so
-# that edits made on the host are not lost: copy them to host-config/ first.
+# a symlink to the repository would not work: copy). host-config/ is the source
+# of truth (its history is in git): a missing file is installed, a different
+# one is replaced. Edits made on the host belong in host-config/, or the next
+# deploy undoes them.
 pxe-menu:
 	@sudo mkdir -p "$(PXE_DIR)"
 	@for src in "$(PXE_SRC)"/*; do \
 		dst="$(PXE_DIR)/$$(basename "$$src")"; \
 		if [ -L "$$src" ]; then \
-			if [ -e "$$dst" ] || [ -L "$$dst" ]; then :; \
-			else sudo ln -s "$$(readlink "$$src")" "$$dst" && echo "Created $$dst -> $$(readlink "$$src")"; fi; \
+			if [ -L "$$dst" ] && [ "$$(readlink "$$dst")" = "$$(readlink "$$src")" ]; then :; \
+			else sudo rm -f "$$dst" && sudo ln -s "$$(readlink "$$src")" "$$dst" && \
+				echo "Created $$dst -> $$(readlink "$$src")"; fi; \
 		elif [ ! -e "$$dst" ]; then \
 			sudo install -m 0644 "$$src" "$$dst" && echo "Installed $$dst"; \
 		elif ! cmp -s "$$src" "$$dst"; then \
-			echo "$$dst differs from host-config (not replaced): diff $$src $$dst"; \
+			sudo install -m 0644 "$$src" "$$dst" && echo "Updated $$dst from host-config"; \
 		fi; \
 	done
 

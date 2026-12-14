@@ -1,0 +1,64 @@
+From d96cbd9386a151ae04a62d4cb3353e72aaa88fd3 Mon Sep 17 00:00:00 2001
+From: ASBelikov <asbelikov1@gmail.com>
+Date: Mon, 14 Dec 2026 15:12:07 +0500
+Subject: [PATCH] net: phy: dp83867: restart the PHY only once
+
+am65_cpsw_start() calls phy_config() on every network command, and
+dp83867_config() sets DP83867_SW_RESTART each time. The link drops and
+autonegotiates again for every TFTP file: about 3 s per file on the
+BeagleY-AI, and the first ARP request of the transfer is lost while the
+link comes up. Restart the PHY only on the first configuration after
+U-Boot starts; the other registers are written with the same values on
+every call and need no restart. A real link loss is still handled:
+genphy_update_link() waits for autonegotiation when the link is down.
+
+PXE boot of the menu, Image and DTB: 19.0 s -> 11.9 s from the command
+to "Starting kernel"; with two overlays, the four files after the menu
+load in 2.4 s.
+
+Mainline U-Boot resets the PHY on every configuration instead
+(8f6077a8b8ed "net: phy: dp83867: reset PHY on init to ensure clean
+state"), so this needs rework when U-Boot is updated.
+
+Upstream-Status: Pending
+Signed-off-by: ASBelikov <asbelikov1@gmail.com>
+---
+ drivers/net/phy/dp83867.c | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/phy/dp83867.c b/drivers/net/phy/dp83867.c
+index 772cde1c520..f9ebee63688 100644
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -124,6 +124,7 @@ struct dp83867_private {
+ 	bool set_clk_output;
+ 	unsigned int clk_output_sel;
+ 	bool sgmii_ref_clk_en;
++	bool restarted;
+ };
+ 
+ static int dp83867_config_port_mirroring(struct phy_device *phydev)
+@@ -261,10 +262,19 @@ static int dp83867_config(struct phy_device *phydev)
+ 	if (ret)
+ 		return ret;
+ 
+-	/* Restart the PHY.  */
+-	val = phy_read(phydev, MDIO_DEVAD_NONE, DP83867_CTRL);
+-	phy_write(phydev, MDIO_DEVAD_NONE, DP83867_CTRL,
+-		  val | DP83867_SW_RESTART);
++	/*
++	 * Restart the PHY only the first time. The MAC driver calls
++	 * phy_config() on every network command (each TFTP file); a restart
++	 * drops the link and costs a new autonegotiation, about 3 s, every
++	 * time. The settings below are the same on each call and do not
++	 * need a restart to apply.
++	 */
++	if (!dp83867->restarted) {
++		val = phy_read(phydev, MDIO_DEVAD_NONE, DP83867_CTRL);
++		phy_write(phydev, MDIO_DEVAD_NONE, DP83867_CTRL,
++			  val | DP83867_SW_RESTART);
++		dp83867->restarted = true;
++	}
+ 
+ 	/* Mode 1 or 2 workaround */
+ 	if (dp83867->rxctrl_strap_quirk) {

@@ -99,7 +99,7 @@ kas lock --update kas-project.yml                                 # refresh kas-
 Deploy for a network boot (rebuild the image first; `bitbake <recipe>` alone does not update the rootfs
 tarball): `make deploy` bind-mounts `build/deploy-ti/images/beagley-custom` read-only at `/srv/tftp/beagley`
 (kernel, DTBs and overlays over TFTP; the mount does not survive a host reboot), installs the PXE menu from
-`host-config/srv/tftp/pxelinux.cfg/` if it is missing (never overwrites it, reports a difference) and unpacks
+`host-config/srv/tftp/pxelinux.cfg/` (a different menu is replaced) and unpacks
 the rootfs tarball into `/nfs`. On the board: stop autoboot, `run envboot`, `run netboot`. **Switch the board off before
 replacing `/nfs`**: removing the directories under a running board detaches its `/proc`, `/sys`, `/dev` and
 `/run` mounts. `make deploy` refuses while an NFS client is connected and asks before replacing `/nfs`;
